@@ -1,9 +1,25 @@
 {
-  "version": "1.15.1",
+  "version": "2.0.0",
   "minimum_supported": "1.15.1",
-  "sha256": "109b7fc9cf9de3431f6559c3a35444feba3f8d781b3bb5038a3fa96f0b91e973",
+  "sha256": "24a0d6e79f76a5db7f18f0d1ba21cef136fa7b980980f7febcf4e9feeee26179",
   "repository": "https://github.com/redis/riotx-dist",
   "release_api": "https://api.github.com/repos/redis/riotx-dist/releases/latest",
   "license": "RIOTX distribution license: see /opt/riotx/LICENSE* inside image",
-  "verified_commands": ["replicate", "compare", "file-import", "file-export", "gen", "stats", "db-import", "db-export", "stream-import", "stream-export", "redis-import", "elastic-import", "snowflake-import", "faker", "memcached-replicate"]
+  "verified_commands": [
+    "replicate",
+    "compare",
+    "file-import",
+    "file-export",
+    "gen",
+    "stats",
+    "db-import",
+    "db-export",
+    "stream-import",
+    "stream-export",
+    "redis-import",
+    "elastic-import",
+    "snowflake-import",
+    "faker",
+    "memcached-replicate"
+  ]
 }

@@ -32,7 +32,6 @@
   "옵션": "Options",
   "옵션 메뉴": "Options menu",
   "통합 검증": "Integration validation",
-  "항목을 삭제했습니다. 상단 ‘삭제한 항목’에서 복원할 수 있습니다.": "Items deleted. Restore them from Deleted items in the top bar.",
   "설정 편집": "Edit settings",
   "삭제": "Delete",
   "전체 설정": "Global settings",
@@ -466,5 +465,10 @@
   "지원하는 DB URL을 사용하고 인증 정보는 별도 필드에 입력하세요": "Use a supported database URL and enter credentials separately",
   "안전하지 않은 MongoDB URL 옵션입니다": "Unsafe MongoDB URL option",
   "Redis URL 쿼리 매개변수는 지원하지 않습니다": "Redis URL query parameters are not supported",
-  "Bloom 꺼짐": "Bloom off"
+  "Bloom 꺼짐": "Bloom off",
+  "항목을 삭제했습니다. 전체 설정의 ‘삭제한 항목’에서 복원할 수 있습니다.": "Items deleted. Restore them from Deleted items in Global settings.",
+  "작업 관리": "Job management",
+  "전체 설정으로 돌아가기": "Back to Global settings",
+  "Python 패키지 의존성입니다. Redis 서버 버전과는 별개입니다.": "These are Python package dependencies, separate from the Redis server version.",
+  "redis-py · Python Redis 클라이언트": "redis-py · Python Redis client"
 }

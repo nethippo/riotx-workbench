@@ -25,8 +25,8 @@ async (page) => {
     assert(end.bottom>=end.height-2,'Page bottom cannot be reached');
     await page.evaluate(()=>scrollTo(0,0));
     const dialogs=[];
-    for(const opener of ['.global-settings-trigger','.top-actions button:has-text("연결 관리")','.side-title button','.trash-link']){
-      await page.locator(opener).click();
+    for(const opener of ['.global-settings-trigger','.top-actions button:has-text("연결 관리")','.side-title button','deleted-items']){
+      if(opener==='deleted-items'){await page.locator('.global-settings-trigger').click();await page.locator('.deleted-items-trigger').click()}else await page.locator(opener).click();
       const dialog=page.getByRole('dialog');
       const geometry=await dialog.evaluate(e=>{const b=e.querySelector('.modal-body');return {title:e.getAttribute('aria-label'),rect:e.getBoundingClientRect().toJSON(),bodyWidth:b.clientWidth,scrollWidth:b.scrollWidth,bodyHeight:b.clientHeight,bodyScroll:b.scrollHeight,locked:document.body.style.overflow==='hidden'}});
       assert(Math.abs(geometry.rect.width-width/2)<=1&&Math.abs(geometry.rect.height-height/2)<=1,'Dialog is not 50% of viewport');
@@ -48,5 +48,16 @@ async (page) => {
     }
     results.push({viewport:[width,height],layout,dialogs});
   }
-  return {ok:true,viewportCount:results.length,dialogCount:results.reduce((n,r)=>n+r.dialogs.length,0),results};
+  // Exercise stale tooltip coordinates after shrinking a chart with real series data.
+  const chart=page.locator('.chart');
+  if(await chart.count()){
+    await page.setViewportSize({width:1600,height:1000});
+    await chart.scrollIntoViewIfNeeded();
+    const b=await chart.boundingBox();
+    await page.mouse.move(b.x+b.width-30,b.y+b.height/2);
+    await page.setViewportSize({width:800,height:600});
+    const fits=await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1);
+    assert(fits,'Stale chart tooltip expands page after viewport resize');
+  }
+  return {ok:true,viewportCount:results.length,dialogCount:results.reduce((n,r)=>n+r.dialogs.length,0),chartResize:true,results};
 }

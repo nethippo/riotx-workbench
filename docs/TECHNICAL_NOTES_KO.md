@@ -1,6 +1,6 @@
 # RIOTX Workbench
 
-업무 탐색·중앙 작업 화면·접이식 우측 패널을 갖춘 한국어 데이터 이전 워크벤치. 웹 UI·FastAPI·공식 RIOTX 1.15.1을 하나의 Docker 이미지에 포함합니다.
+업무 탐색·중앙 작업 화면·접이식 우측 패널을 갖춘 한국어 데이터 이전 워크벤치. 웹 UI·FastAPI·공식 RIOTX 2.0.0을 하나의 Docker 이미지에 포함합니다.
 
 ## 실행
 
@@ -30,9 +30,9 @@ Workbench는 Docker 내부 주소를 계속 사용하며, 키 수와 활동 관�
 AMD64 서버에서는 제공한 Dockerfile로 다시 빌드하세요.
 
 - 이미지: `riotx-workbench:1.0.0`
-- 포함/최소 지원 RIOTX: **1.15.1** (실제 검증한 기준)
+- 포함 RIOTX: **2.0.0** / 최소 지원 기준: **1.15.1**
 - 공식 배포 원본: https://github.com/redis/riotx-dist
-- ZIP SHA-256: `109b7fc9cf9de3431f6559c3a35444feba3f8d781b3bb5038a3fa96f0b91e973`
+- ZIP SHA-256: `e30729e7e688f21ac8508ac93154456260ee01d82113eb5261a11622f8ff0407`
 - Python 3.12 / Eclipse Temurin JRE 21 / SQLite WAL / React 19 / Vite 6
 - 의존성: `requirements.txt`, `ui/package-lock.json`, 소개 메뉴
 

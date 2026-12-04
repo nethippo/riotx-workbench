@@ -464,7 +464,7 @@ async def discover():
         capabilities[kind] = {"available": p.returncode == 0, "options": options, "help": help_text}
 
 
-BLOCKED_OPTIONS = {"help", "version", "log-file", "termination-log", "metrics-port", "metrics-name", "metrics-prop", "var", "flushdb", "remove-source-keys", "insecure", "source-insecure", "target-insecure", "verify", "source-verify", "target-verify"}
+BLOCKED_OPTIONS = {"help", "version", "log-file", "termination-log", "metrics-port", "metrics-name", "metrics-prop", "var", "flushdb", "remove-source-keys", "insecure", "source-insecure", "target-insecure", "verify", "source-verify", "target-verify", "tls-verify", "source-tls-verify", "target-tls-verify"}
 CONNECTION_OPTIONS = re.compile(r"^(source-|target-)?(pass|user|host|port|uri|socket|db|key|key-pass|cert|cacert|entra.*|tls|sni.*|cluster)$")
 
 

@@ -53,7 +53,7 @@ Redis 데이터 이전·실시간 복제·파일 import·결과 비교를 웹에
 <details>
 <summary><strong>6. 전체 설정의 언어와 테마</strong></summary>
 
-**전체 설정**에서 **English / Korean**과 **System match / Dark**를 선택합니다. 기본값은 Korean과 System match입니다. 선택은 브라우저에 저장되고 화면에 즉시 반영됩니다. 언어를 바꿔도 작업명·연결명·파일명과 입력 중인 설정 값은 유지됩니다.
+**전체 설정**에서 **English / Korean**과 **System match / Dark**를 선택합니다. 기본값은 Korean과 System match입니다. 선택은 브라우저에 저장되고 화면에 즉시 반영됩니다. **작업 관리 → 삭제한 항목**에서는 삭제한 작업을 복원할 수 있습니다. 언어를 바꿔도 작업명·연결명·파일명과 입력 중인 설정 값은 유지됩니다.
 
 [![전체 설정: English·Korean 언어 선택과 System match·Dark 테마 선택](docs/screenshots/06-language-theme.jpg)](docs/screenshots/06-language-theme.jpg)
 
@@ -69,6 +69,7 @@ Redis 데이터 이전·실시간 복제·파일 import·결과 비교를 웹에
 
 | 목적 | 문서 |
 | --- | --- |
+| Redis Insight 기준 테마·디자인 토큰 | [테마 설명](docs/DESIGN_THEME_KO.md) |
 | MongoDB 일괄 가져오기·Enterprise·중복 감사 | [가져오기 가이드](docs/INGESTION_KO.md) |
 | 처음 사용하기, 작업·파일·로그·테마 | [사용 가이드](docs/USER_GUIDE_KO.md) |
 | 로컬 데모·운영 Docker 배포 | [Docker 배포 가이드](docs/DEPLOY_DOCKER_KO.md) |
@@ -157,9 +158,11 @@ docs/               한국어 사용·배포·운영 문서
 tests/              Python 단위·데모 통합 테스트
 ```
 
-포함/최소 지원 RIOTX는 **1.15.1**입니다. ZIP 체크섬을 고정하여 빌드하고 실제 버전을 시작 시 확인합니다. 업데이트 원본은 [redis/riotx-dist](https://github.com/redis/riotx-dist)입니다.
+포함 RIOTX는 **2.0.0**, 최소 지원 기준은 **1.15.1**입니다. ZIP 체크섬을 고정하여 빌드하고 실제 버전을 시작 시 확인합니다. 업데이트 원본은 [redis/riotx-dist](https://github.com/redis/riotx-dist)입니다.
 
-Python 3.12, JRE 21, SQLite WAL, React 19, Vite 6을 사용합니다. Python 의존성은 `requirements.txt`, UI 의존성은 `ui/package-lock.json`, 런타임 정보는 `runtime.json`과 UI의 소개 메뉴에서 확인합니다.
+RIOTX 2.0의 옵션 변경과 검증 범위는 [업데이트 가이드](docs/UPGRADE_RIOTX_2_KO.md)를 확인하세요.
+
+Python 3.12, JRE 21, SQLite WAL, React 19, Vite 6을 사용합니다. 소개에 나오는 **redis-py 6.4.0**은 Python Redis 클라이언트 버전이며 Redis 서버 버전과 별개입니다. Python 의존성은 `requirements.txt`, UI 의존성은 `ui/package-lock.json`, 런타임 정보는 `runtime.json`과 UI의 소개 메뉴에서 확인합니다.
 
 ## 검증
 
