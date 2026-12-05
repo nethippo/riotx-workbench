@@ -30,3 +30,9 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 - As of 2026-11-17, the approved Redis Insight 3.8.0 Light/Dark proposal is the visual source of truth. Keep palettes in theme-tokens.css and shared visual rules in theme-components.css, leaving responsive geometry in styles.css. Preserve System match/Dark, Inter with Korean fallback and Source Code Pro, the 50% modal, and drawer/history behavior. Never copy preview banners, fixture data, or write-blocking preview code into production. See docs/DESIGN_THEME_KO.md for role mappings and contrast exceptions.
 
 - About labels the redis Python distribution as redis-py (Python Redis client); its installed package version is independent of the source/target Redis server version.
+
+- As of 2026-12-05 the user selected Redis Cloud console colors and styling, superseding the Redis Insight palette. Keep semantic tokens, System match/Dark and geometry; use docs/DESIGN_REDIS_CLOUD_KO.md as the color reference. RIOTX 2 feature forms must distinguish native replicate, reactive sync and Workbench managed auditing; never silently switch existing jobs.
+
+- As of 2026-12-05 comparison verdicts use Same/Different (같음/다름), independently from process status. A difference is amber; runtime errors use Comparison error, incomplete and empty scopes remain distinct. Preserve raw exit codes and old run snapshots. Never infer Same from exit 0 or Different from exit 1 alone; require native comparison evidence and explain source-key/QUICK scope.
+
+- As of 2026-12-05 the repository's default README.md is English, with README-ko.md for Korean and prominent reciprocal language links. Refresh language-matched screenshots using isolated real fixtures whenever comparison wording or UI changes.

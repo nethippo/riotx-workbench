@@ -20,6 +20,12 @@
     "elastic-import",
     "snowflake-import",
     "faker",
-    "memcached-replicate"
-  ]
+    "memcached-replicate",
+    "pubsub",
+    "databricks-import"
+  ],
+  "feature_minimums": {
+    "sync": "2.0.0",
+    "databricks-import": "2.0.0"
+  }
 }

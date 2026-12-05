@@ -1,5 +1,6 @@
 """Resolve comparison settings without mutating saved jobs or past run snapshots."""
 from copy import deepcopy
+from .runtime_adapters import engine, normalize_options
 
 
 def comparison_parent(job, jobs):
@@ -25,7 +26,19 @@ def effective_job(job, jobs, compare_options):
     excluded = {'quick', 'compare', 'progress', 'dry-run'}
     options = {k: deepcopy(v) for k, v in parent.get('options', {}).items()
                if k in supported and k not in excluded and not k.startswith('metrics')}
-    mode = str(parent.get('options', {}).get('compare', 'QUICK')).upper()
+    native_sync = engine(parent) == 'sync'
+    parent_options = normalize_options(parent) if native_sync else parent.get('options', {})
+    mode = str(parent_options.get('verify' if native_sync else 'compare', 'QUICK')).upper()
+    if native_sync:
+        # Match only equivalent selection semantics; JS transforms are not SpEL.
+        for name in ['batch', 'threads', 'read-threads', 'key-proc', 'no-ttl']:
+            options.pop(name, None)
+        for source, target in [('include', 'key-include'), ('exclude', 'key-exclude'), ('ttl-tolerance', 'ttl-tolerance')]:
+            if source in parent_options and target in supported:
+                options[target] = deepcopy(parent_options[source])
+        unsafe = any(parent_options.get(k) for k in ['key-proc', 'ttl-proc', 'no-ttl', 'ignore-existing', 'merge', 'mem-limit', 'limit', 'skip', 'no-stream-id', 'dry-run'])
+        if unsafe or str(parent_options.get('mode', 'SCAN')).upper() == 'LIVEONLY':
+            result['inheritance_error'] = '상위 sync의 변환·부분 선택을 전체 비교로 재현할 수 없습니다. 비교 범위를 검토하세요.'
     options['quick'] = mode == 'QUICK'
     result.update(parent_job_id=parent['id'], workspace=parent['workspace'],
                   source_id=parent['source_id'], target_id=parent['target_id'], options=options,

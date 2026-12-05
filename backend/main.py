@@ -34,6 +34,8 @@ from .inheritance import comparison_parent, effective_job
 from .deletion import deletion_targets, active_deletion_runs
 from .source_files import metadata, fingerprint, parser_key, inspect_file
 from .audit import Audit, SCHEMA as AUDIT_SCHEMA
+from . import runtime_adapters as adapters
+from . import comparison_results
 from .ingest import replicate as managed_replicate, client as binary_client
 from .mongo_source import import_mongo, mongo_client, validate_filter
 
@@ -160,7 +162,8 @@ class Profile(BaseModel):
     cluster: bool = False
     observe: bool = True
     mask_keys: bool = True
-    product: Literal['redis','enterprise','mongodb'] = 'redis'
+    product: Literal['redis','enterprise','mongodb','databricks','snowflake'] = 'redis'
+    connector: dict = Field(default_factory=dict)
     connection_mode: Literal['legacy','proxy','cluster'] = 'legacy'
     bloom_enabled: bool | None = None
     deployment: Literal['standard','active-active'] = 'standard'
@@ -176,6 +179,10 @@ class Profile(BaseModel):
     @model_validator(mode='after')
     def valid_connection(self):
         p=urlparse(self.url)
+        if self.product in adapters.CLOUD:
+            adapters.validate_profile(self.product,self.url,self.connector)
+            self.cluster=False;self.observe=False;self.bloom_enabled=False
+            return self
         allowed={'mongodb','mongodb+srv'} if self.product=='mongodb' else {'redis','rediss'}
         if p.scheme not in allowed or not p.hostname or p.username or p.password or p.fragment:
             raise ValueError('Use a supported database URL and enter credentials separately')
@@ -198,6 +205,9 @@ class Profile(BaseModel):
 
 class Job(BaseModel):
     parent_job_id: str = ""
+    engine: str = ""
+    options_version: str = ""
+    connector: dict = Field(default_factory=dict)
     name: str = Field(min_length=1, max_length=100)
     workspace: str = Field(default="데이터 이전", min_length=1, max_length=80)
     kind: str = "replicate"
@@ -263,6 +273,9 @@ def notification_status(flags):
 
 
 async def probe(p):
+    if p.get('product') in adapters.CLOUD:
+        telemetry[p['id']]={'id':p['id'],'complete':False,'keys':None,'notifications':'not-applicable','subscriber':'off','validation':'not-verified','scope':'External CDC connector; source counts unavailable','sampled_at':now()}
+        return telemetry[p['id']]
     ident = p["id"]
     if p.get('product')=='mongodb':
         c=mongo_client(p)
@@ -443,7 +456,7 @@ async def poll():
                 continue
             # A profile may have been edited while probing Redis.
             p = secret_profile(ident)
-            if p.get('product')=='mongodb':continue
+            if p.get('product') in {'mongodb',*adapters.CLOUD}:continue
             if p["observe"] and (ident not in subscriber_tasks or subscriber_tasks[ident].done()):
                 subscriber_tasks[ident] = asyncio.create_task(observe(p))
             elif not p["observe"]:
@@ -456,32 +469,36 @@ async def poll():
 
 async def discover():
     capabilities['mongo-import']={'available':True,'options':[],'help':'Managed MongoDB cursor, bounded JSONL chunks, atomic writes and resumable checkpoints.'}
-    for kind in KINDS:
-        p = await asyncio.create_subprocess_exec("riotx", kind, "--help", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    for kind in dict.fromkeys([*KINDS,"sync"]):
+        p = await asyncio.create_subprocess_exec("riotx", "diff" if kind=="compare" else kind, "--help", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
         output, _ = await p.communicate()
         help_text = output.decode(errors="replace")
         options = sorted(set(re.findall(r"--[a-z][a-z0-9-]*", help_text)))
-        capabilities[kind] = {"available": p.returncode == 0, "options": options, "help": help_text}
+        capabilities[kind] = {"available": adapters.help_supported(kind,help_text,p.returncode), "options": options, "help": help_text, "minimum_version":"2.0.0" if kind in {"sync","databricks-import"} else "1.15.1", "metrics": "--metrics" in options}
 
 
-BLOCKED_OPTIONS = {"help", "version", "log-file", "termination-log", "metrics-port", "metrics-name", "metrics-prop", "var", "flushdb", "remove-source-keys", "insecure", "source-insecure", "target-insecure", "verify", "source-verify", "target-verify", "tls-verify", "source-tls-verify", "target-tls-verify"}
+BLOCKED_OPTIONS = {"help", "version", "log-file", "termination-log", "metrics-port", "metrics-name", "metrics-prop", "var", "flushdb", "remove-source-keys", "delete-source", "offset-clear", "auto-enable-cdf", "insecure", "source-insecure", "target-insecure", "verify", "source-verify", "target-verify", "tls-verify", "source-tls-verify", "target-tls-verify"}
 CONNECTION_OPTIONS = re.compile(r"^(source-|target-)?(pass|user|host|port|uri|socket|db|key|key-pass|cert|cacert|entra.*|tls|sni.*|cluster)$")
 
 
 def build_command(job, run_id):
     kind = job["kind"]
+    try:adapters.validate_job(job)
+    except ValueError as exc:raise HTTPException(422,str(exc))
     if is_managed(job):
         validate_managed(job)
         return ['workbench-managed',kind],os.environ.copy()
-    cap = capabilities.get(kind, {})
+    native = adapters.cli(job)
+    cap = capabilities.get(native if native!="diff" else "compare", {})
     if kind not in KINDS or not cap.get("available"):
         raise HTTPException(422, "포함 RIOTX에서 지원하지 않는 명령입니다")
-    args, env = ["riotx", kind], os.environ.copy()
+    args, env = ["riotx", native], os.environ.copy()
     # Do not inherit host RIOT_* defaults into a reproducible saved job.
-    env = {k: v for k, v in env.items() if not k.startswith("RIOT_")}
+    env = {k: v for k, v in env.items() if not k.startswith(("RIOT_","WB_DATABRICKS_","DATABRICKS_"))}
 
     def connection(ident, prefix=""):
         p = secret_profile(ident)
+        if p.get("product","redis") not in adapters.REDIS:raise HTTPException(422,"Redis endpoints are required for this command")
         if prefix:
             args.append(p["url"])
         else:
@@ -494,18 +511,19 @@ def build_command(job, run_id):
             args.append("--" + (prefix + "-" if prefix else "") + "cluster")
         return p
 
-    if kind in {"replicate", "compare", "stream-export"}:
+    if kind in {"replicate", "compare", "stream-export", "pubsub"}:
         connection(job["source_id"], "source")
         connection(job["target_id"], "target")
     elif kind == "memcached-replicate":
         raise HTTPException(422, "Memcached는 별도 인증·연결 어댑터가 필요합니다. 현재 UI 실행은 지원하지 않습니다")
     else:
-        ident = job["target_id"] if kind in {"file-import", "db-import", "stream-import", "gen", "faker", "elastic-import", "snowflake-import", "redis-import"} else job["source_id"]
+        ident = job["target_id"] if kind in {"file-import", "db-import", "stream-import", "gen", "faker", "elastic-import", "snowflake-import", "databricks-import", "redis-import"} else job["source_id"]
         if secret_profile(ident).get('product')=='mongodb':raise HTTPException(422,'MongoDB profiles require MongoDB import jobs')
         connection(ident)
-    options = job.get("options", {})
+    try:options = adapters.normalize_options(job)
+    except ValueError as exc:raise HTTPException(422,str(exc))
     for name, value in options.items():
-        if name in BLOCKED_OPTIONS or re.search(r"pass|secret|token", name) or CONNECTION_OPTIONS.fullmatch(name) or name.startswith("metrics") or f"--{name}" not in cap["options"]:
+        if (name in BLOCKED_OPTIONS and not (native=="sync" and name=="verify")) or re.search(r"pass|secret|token", name) or CONNECTION_OPTIONS.fullmatch(name) or name.startswith("metrics") or f"--{name}" not in cap["options"]:
             raise HTTPException(422, f"지원하지 않거나 관리되는 옵션: {name}")
         if value is False or value is None or value == "":
             continue
@@ -514,6 +532,11 @@ def build_command(job, run_id):
         else:
             for val in value if isinstance(value, list) else [value]:
                 args.append(f"--{name}={val}")
+    if kind in adapters.CDC:
+        try:
+            cargs,cenv,_=adapters.cdc_arguments(job,secret_profile(job['source_id']) if job.get('source_id') else {})
+        except ValueError as exc:raise HTTPException(422,str(exc))
+        args.extend(cargs);env.update(cenv)
     positional = job.get("arguments", [])
     if len(positional) > 12 or any(not isinstance(v, str) or v.startswith("-") or len(v) > 10000 for v in positional):
         raise HTTPException(422, "위치 인자를 확인하세요")
@@ -540,6 +563,7 @@ def build_command(job, run_id):
             raise HTTPException(422, "키 템플릿이 옵션으로 시작할 수 없습니다")
         if key:
             args.append(key)
+    if native in {'sync','pubsub'}:args.append('--info')
     return args, env
 
 
@@ -559,13 +583,29 @@ async def preflight(job):
             return None
         u = urlparse(secret_profile(ident)["url"])
         return (u.scheme, u.hostname.lower(), u.port or 6379, int(u.path.lstrip("/") or "0"))
-    if job["kind"] in {"replicate", "stream-export"} and endpoint(job["source_id"]) == endpoint(job["target_id"]):
+    if job["kind"] in {"replicate", "stream-export", "pubsub"} and endpoint(job["source_id"]) == endpoint(job["target_id"]):
         raise HTTPException(409, "소스와 타깃이 같은 Redis DB입니다. 다른 DB를 선택하세요")
     if job["kind"] in {"replicate", "stream-export"} and str(job.get("options", {}).get("mode", "SCAN")).upper() in {"LIVE", "LIVEONLY"}:
         p = secret_profile(job["source_id"])
         await probe(p)
         if telemetry[p["id"]].get("notifications") != "enabled":
             raise HTTPException(409, "LIVE 소스의 keyspace 알림이 꺼져 있거나 불충분/확인 불가입니다. 설정에서 확인·활성화하세요")
+    if job['kind']=='stream-import' and 'count' in job.get('options',{}) and job.get('options_version')!='2.0.0':
+        raise HTTPException(409,'Review the Stream count option for RIOTX 2.0 before executing')
+    if adapters.engine(job)=='sync' and job.get('options',{}).get('key-type'):
+        c=binary_client(secret_profile(job['source_id']))
+        try:version=(await c.info('server')).get('redis_version','0')
+        finally:await c.aclose()
+        if int(version.split('.')[0])<6:raise HTTPException(422,'SCAN TYPE requires Redis 6 or later; remove the type filter')
+    if job['kind']=='pubsub':
+        # Conservative cycle prevention across configured bridges, including stopped jobs.
+        edges=[(endpoint(j.get('source_id')),endpoint(j.get('target_id'))) for j in objects('job') if j['kind']=='pubsub' and j.get('id')!=job.get('id')]
+        pending=[endpoint(job['target_id'])];seen=set()
+        while pending:
+            node=pending.pop()
+            if node==endpoint(job['source_id']):raise HTTPException(409,'Pub/Sub bridge cycle is not allowed')
+            if node in seen:continue
+            seen.add(node);pending.extend(b for a,b in edges if a==node)
     for r in objects("run"):
         if r["status"] in ACTIVE:
             old = r["snapshot"]
@@ -607,29 +647,42 @@ async def execute_run(run):
                 await execute_managed(run)
                 return
             args, env = build_command(run["snapshot"], ident)
-            port = next(n for n in range(9200, 9300) if n not in reserved_ports)
-            reserved_ports.add(port)
+            port = next(n for n in range(9200, 9300) if n not in reserved_ports) if "--metrics" in args else None
+            if port is not None:reserved_ports.add(port)
             if "--metrics" in args:
                 args.insert(2, f"--metrics-port={port}")
-            add_log(ident, "RIOTX 프로세스 시작: " + " ".join(args))
-            proc = await asyncio.create_subprocess_exec(*args, env=env, stdout=asyncio.subprocess.PIPE,
+            add_log(ident, "RIOTX 프로세스 시작: " + ("riotx pubsub [managed channel scope]" if run["snapshot"]["kind"]=="pubsub" else " ".join(args)))
+            execution_args = ['java','-cp','/app/reactive-adapter:/opt/riotx/lib/*','WorkbenchRiotx',*args[1:]] if adapters.cli(run['snapshot']) in {'sync','pubsub'} else args
+            proc = await asyncio.create_subprocess_exec(*execution_args, env=env, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT, start_new_session=True)
             processes[ident] = (proc, port)
-            run.update(status="RUNNING", pid=proc.pid, metrics_port=port)
+            run.update(status="RUNNING", pid=proc.pid, metrics_port=port, progress=adapters.progress_initial(run["snapshot"]))
             put("run", run)
-            collector = asyncio.create_task(scrape_metrics(ident, port))
+            collector = asyncio.create_task(scrape_metrics(ident, port)) if port is not None else None
+            comparison_evidence={}
+            last_progress_save=time.monotonic()
             while True:
                 line = await proc.stdout.readline()
                 if not line:
                     break
                 msg = line.decode(errors="replace").strip()
                 if msg:
-                    add_log(ident, msg, "ERROR" if "ERROR" in msg else "WARN" if "WARN" in msg else "INFO", origin="riotx")
+                    if run['snapshot']['kind']=='compare':comparison_evidence=comparison_results.observe(comparison_evidence,redact(msg))
+                    level="ERROR" if "ERROR" in msg else "WARN" if "WARN" in msg else "INFO"
+                    run['progress']=adapters.observe_line(run['progress'],redact(msg))
+                    if run['snapshot']['kind']=='pubsub':
+                        masked=any(secret_profile(run['snapshot'][k]).get('mask_keys',True)for k in ['source_id','target_id'])
+                        msg=adapters.mask_pubsub(redact(msg),masked);run['progress']['last_event']=msg
+                    if time.monotonic()-last_progress_save>=1:
+                        saved=get('run',ident);saved['progress']=run['progress'];put('run',saved);last_progress_save=time.monotonic()
+                    add_log(ident, msg, level, origin="riotx")
             code = await proc.wait()
-            run = get("run", ident)
+            final_progress=run['progress'];run = get("run", ident);run['progress']=final_progress
             cancelled = run["status"] == "CANCELLING"
             run.update(status="CANCELLED" if cancelled else "SUCCEEDED" if code == 0 else "FAILED", exit_code=code,
                 ended_at=now(), validation="NOT_RUN")
+            if run['snapshot']['kind']=='compare':
+                run['comparison_result']=comparison_results.verdict(run,comparison_evidence)
             if run["snapshot"]["kind"] == "file-export" and code == 0:
                 run["artifact"] = ident + ".json"
             put("run", run)
@@ -792,7 +845,7 @@ def ingest_settings(job):
 
 
 def is_managed(job):
-    return job.get('kind')=='mongo-import' or job.get('kind')=='replicate' and job.get('duplicate_policy','off')!='off'
+    return job.get('kind')=='mongo-import' or job.get('kind')=='replicate' and adapters.engine(job)=='managed'
 
 
 def validate_managed(job):
@@ -911,9 +964,24 @@ async def health():
     return {"status": "ok", "riotx": RUNTIME["version"], "capabilities_ready": all(k in capabilities for k in KINDS)}
 
 
+comparison_cache = {}
+
+
+def public_run(run):
+    if run['snapshot']['kind']!='compare':return run
+    if run.get('comparison_result'):return run
+    if run['status'] in ACTIVE:return run | {'comparison_result':comparison_results.verdict(run)}
+    key=(run['id'],run['status'],run.get('exit_code'),run.get('ended_at'))
+    if key not in comparison_cache:
+        entries=[json.loads(row['body']) for row in db.execute('SELECT body FROM logs WHERE run=? ORDER BY seq',(run['id'],))]
+        if len(comparison_cache)>=512:comparison_cache.clear()
+        comparison_cache[key]=comparison_results.from_logs(run,entries)
+    return run | {'comparison_result':comparison_cache[key]}
+
+
 @app.get("/api/state")
 async def state():
-    return {"jobs": [resolve_job(j) | {"source_status": file_status(j)} for j in objects("job")], "runs": objects("run")[-200:], "profiles": [public_profile(p["id"]) for p in objects("profile")],
+    return {"jobs": [resolve_job(j) | {"source_status": file_status(j)} for j in objects("job")], "runs": [public_run(r) for r in objects("run")[-200:]], "profiles": [public_profile(p["id"]) for p in objects("profile")],
         "telemetry": telemetry, "activity": list(activity)[:150], "series": dict(series), "metrics": metrics,
         "deletions": [d for d in objects("deletion") if not d.get("restored_at")],
         "files": objects("file"), "runtime": RUNTIME, "release": latest_release, "max_runs": MAX_RUNS, "ingest_defaults": ingest_defaults().model_dump(),
@@ -950,6 +1018,9 @@ async def update_profile(ident: str, body: Profile):
     p = body.model_dump() | {"id": ident}
     if body.password is None:
         p["password"] = old.get("password", "")
+    if any(r['snapshot']['kind'] in adapters.CDC and ident in {r['snapshot'].get('source_id'),r['snapshot'].get('target_id')}
+           for r in objects('run')) and (p['url']!=old['url'] or p.get('product','redis')!=old.get('product','redis') or p.get('connector',{})!=old.get('connector',{})):
+        raise HTTPException(409,'CDC endpoint identity is immutable after its first run; create a new profile and job')
     task = subscriber_tasks.pop(ident, None)
     if task:
         task.cancel()
@@ -1002,6 +1073,8 @@ class NotificationChange(BaseModel):
 
 @app.post("/api/profiles/{ident}/notifications")
 async def change_notifications(ident: str, body: NotificationChange):
+    if secret_profile(ident).get('product','redis') not in adapters.REDIS:
+        raise HTTPException(422,'Keyspace notifications require a Redis profile')
     if not body.allow_server_change:
         raise HTTPException(409, "서버 설정 변경 허용을 먼저 선택하세요")
     if not body.enabled:
@@ -1109,7 +1182,7 @@ async def restore_entries(ident: str):
 
 @app.post("/api/jobs")
 async def create_job(body: Job):
-    j = body.model_dump()
+    j = body.model_dump() | {"id":uid()}
     parent = comparison_parent(j, objects("job"))
     if parent:
         j["parent_job_id"] = parent["id"]
@@ -1117,14 +1190,16 @@ async def create_job(body: Job):
     if resolved.get("inheritance_error"):
         raise HTTPException(422, resolved["inheritance_error"])
     build_command(resolved, "validate")
-    return put("job", j | {"id": uid(), "revision": 1, "created_at": now()})
+    return put("job", j | {"revision": 1, "created_at": now()})
 
 
 @app.put("/api/jobs/{ident}")
 async def edit_job(ident: str, body: Job):
     old = get("job", ident)
     bind_comparisons()
-    j = body.model_dump()
+    j = body.model_dump() | {'id':ident}
+    if old['kind'] in adapters.CDC and any(r['job_id']==ident for r in objects('run')) and adapters.cdc_identity(old)!=adapters.cdc_identity(j):
+        raise HTTPException(409,'Checkpoint identity changed; create a new CDC job')
     if old.get("parent_job_id"):
         j["parent_job_id"] = old["parent_job_id"]
     resolved = resolve_job(j)
@@ -1171,7 +1246,7 @@ async def queue_run(ident: str, automatic: bool = False):
         j = j | {"file_source": source}
     if is_managed(j):
         j=j|{'_ingest_settings':ingest_settings(j)}
-    run = {"id": uid(), "job_id": ident, "snapshot": j, "status": "QUEUED", "created_at": now(), "validation": "NOT_RUN", "trigger": "file-change" if automatic else "manual"}
+    run = {"id": uid(), "job_id": ident, "snapshot": j | {"_execution":{"engine":adapters.engine(j),"command":adapters.cli(j),"runtime_version":RUNTIME["version"],"options":adapters.normalize_options(j)}}, "status": "QUEUED", "created_at": now(), "validation": "NOT_RUN", "trigger": "file-change" if automatic else "manual"}
     if j["kind"] == "file-import":
         watch = get_watch(j)
         put("file-watch", watch | {"attempted": source["fingerprint"], "armed": True, "last_run_id": run["id"], "error": None})
@@ -1199,6 +1274,29 @@ async def cancel(ident: str):
             os.killpg(proc.pid, signal.SIGKILL)
     asyncio.create_task(force())
     return {"status": "CANCELLING"}
+
+
+@app.get("/api/runs/{ident}/progress")
+async def run_progress(ident: str):
+    run=public_run(get('run',ident))
+    return {'comparison_result':run.get('comparison_result'),'status':run['status'],'execution':run['snapshot'].get('_execution'),**run.get('progress',adapters.progress_initial(run['snapshot']))}
+
+
+@app.get("/api/runs/{ident}/connector-state")
+async def connector_state(ident: str):
+    run=get('run',ident);job=run['snapshot']
+    if job['kind'] not in adapters.CDC:raise HTTPException(422,'This run is not a CDC job')
+    scope='wb:cdc:'+job['id']+':'
+    c=binary_client(secret_profile(job['target_id']));items=[]
+    try:
+        for key in [scope+'offsets']:
+            typ=await c.type(key);typ=typ.decode() if isinstance(typ,bytes) else typ
+            items.append({'key':key,'type':typ,'exists':typ!='none','entries':await c.hlen(key) if typ=='hash' else None})
+        async for key in c.scan_iter(match=scope+'checkpoint:*',count=20):
+            if len(items)>=100:break
+            items.append({'key_hash':hashlib.sha256(key).hexdigest()[:12],'exists':True})
+    finally:await c.aclose()
+    return {'scope':scope,'streams_prefix':scope+'data:','tables':job['connector']['tables'],'checkpoint_metadata':items,'truncated':len(items)>=100,'observed_at':now(),'validation':'generated-only' if job['connector'].get('generated') else 'not-verified','source':'redis-read','note':'Checkpoint payloads and source row identifiers are not exposed'}
 
 
 @app.get("/api/runs/{ident}/logs")

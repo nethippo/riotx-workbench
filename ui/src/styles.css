@@ -11,7 +11,7 @@ button:hover:not(:disabled){background:var(--selected)}
 button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 input,select,textarea{width:100%;background:var(--bg);border:1px solid var(--input-border);border-radius:5px;color:var(--text);padding:10px;outline:none}
 input:focus,select:focus,textarea:focus{border-color:var(--accent)}
-select{color-scheme:dark}
+select{color-scheme:inherit}
 input[type=checkbox]{width:auto}
 input[type=file]{font-size:11px}
 label{display:flex;flex-direction:column}
@@ -528,3 +528,11 @@ select{color-scheme:inherit}.primary,.primary svg{color:var(--primary-text)}.tog
 @media(max-width:1280px){.columns.drawer-open{padding-right:var(--drawer-rail-space)}}
 @media(max-width:800px){.topbar{height:auto;min-height:56px;flex-wrap:wrap;gap:8px;padding-top:10px;padding-bottom:10px}.top-actions{flex-wrap:wrap;justify-content:flex-end;margin-left:auto}.form-grid{grid-template-columns:minmax(0,1fr)}.pinned{flex-wrap:wrap}.collection{display:none}.job-heading{flex-wrap:wrap}.job-heading h1{font-size:22px}.context-tabs{gap:12px;flex-wrap:wrap}.metric-strip{flex-wrap:wrap}}
 @media(max-width:620px){.app{--drawer-bottom:58px}.modal{padding:12px}.modal>header{gap:4px;margin-bottom:10px}.modal h2{font-size:14px}.modal-body{padding-right:0}.modal-body .form-grid{gap:0}.modal-body .primary,.modal-body .outline{padding:8px}.flow{flex-wrap:wrap}.flow-node{flex-basis:100%}.flow>.arrow{transform:rotate(90deg);margin:0 calc(50% - 7px)}.step{flex:1}.audit-counters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.runtime-fields,.runtime-status{min-width:0;margin:18px 0;padding:16px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}.runtime-fields h3,.runtime-status h2{margin-bottom:12px}.runtime-status pre,.runtime-fields pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;max-height:160px;overflow:auto}.runtime-status .audit-counters{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}.runtime-status .audit-counters b{font-size:12px;overflow-wrap:anywhere}.runtime-status code{overflow-wrap:anywhere}.modal-body .runtime-fields{padding:10px}
+
+/* Comparison verdicts describe data; a difference is not an execution error. */
+.status.same{color:var(--success)}.status.same i{background:var(--success)}
+.status.different{color:var(--warning)}.status.different i{background:var(--warning)}
+.status.comparison-error{color:var(--error)}.status.comparison-error i{background:var(--error)}
+.status.undetermined{color:var(--text-muted)}

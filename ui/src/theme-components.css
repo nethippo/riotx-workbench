@@ -1,4 +1,4 @@
-/* Shared components from the approved Light/Dark preview; layout remains in styles.css. */
+/* Shared Redis Cloud inspired components; layout remains in styles.css. */
 body{letter-spacing:-.14px}
 .topbar{background:var(--panel)}
 .primary{height:36px;padding:0 14px;font-size:13px;font-weight:500;border-radius:4px;background:var(--accent);border-color:var(--accent);color:var(--primary-text)}
@@ -32,3 +32,6 @@ h3{font-size:13px;font-weight:500}.brand b{font-weight:500}.brand svg{color:var(
 
 @media(max-width:1000px){.audit-counters{grid-template-columns:repeat(3,minmax(0,1fr))}.audit-counters div:nth-child(-n+3){border-bottom:1px solid var(--border)}}
 @media(max-width:620px){.audit-counters{grid-template-columns:repeat(2,minmax(0,1fr))}.audit-counters div{padding:10px}.audit-counters div:nth-child(-n+4){border-bottom:1px solid var(--border)}.key-count strong{font-size:23px}.flow-node{min-height:110px}.modal h2{font-size:14px}}
+
+/* Cloud console cards and controls; responsive geometry stays in styles.css. */
+.flow-node,.pinned,.audit-dashboard,.compare-panel{border-radius:8px}.primary,.outline,input,select,textarea,.modal,.drawer-rail,.inspector.drawer-panel{border-radius:6px}.topbar{border-bottom-color:var(--border)}.sidebar{background:var(--panel)}.job.active{border-radius:4px}.setting-group{border-color:var(--border)}
