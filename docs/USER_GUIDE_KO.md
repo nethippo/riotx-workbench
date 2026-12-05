@@ -107,3 +107,7 @@ Docker에서 `localhost`는 Workbench 컨테이너 자신입니다. 데모 Redis
 작성 중인 설정 값과 저장된 작업명·연결명·파일명·Redis 키는 변경하지 않습니다. RIOTX의 원본 CLI 도움말과 출력은 원문으로 보존합니다. Workbench가 생성한 안내 로그만 표시 언어에 따라 번역하며, 로그 원본 저장값은 유지합니다. API 오류는 `Accept-Language: en` 또는 `ko`로 선택하며 기본값은 `ko`입니다.
 
 소개의 `redis-py · Python Redis 클라이언트`는 Python 패키지 버전입니다. 소스·타깃 Redis 서버의 버전과 별개입니다.
+
+## 비교 결과 표시
+
+비교 결과는 **같음/다름**, 실행 문제는 **비교 오류**, 빈 범위는 **비교 대상 없음**으로 구분합니다. 상세 기준과 영어 대응 문구는 [비교 결과 안내](COMPARISON_RESULTS_KO.md)를 확인하세요. 프로젝트 소개는 [English README](../README.md)와 [한국어 README](../README-ko.md)로 제공합니다.
