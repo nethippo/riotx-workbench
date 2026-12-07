@@ -1,32 +1,34 @@
-# RIOTX Workbench
+# RIOTX Workbench 2.1.0
 
 [English](README.md) | **한국어**
 
 Redis 데이터 이전·실시간 복제·파일 import·결과 비교를 웹에서 실행하고 모니터링하는 English·Korean UI를 지원하는 워크벤치입니다. React UI, FastAPI, RIOTX를 하나의 Docker 이미지로 제공합니다.
 
+Workbench의 메이저 번호는 내장 RIOTX의 메이저 번호를 따릅니다. 마이너·패치 번호는 Workbench의 자체 릴리스 순서를 따릅니다.
+
 ## UI 주요 화면
 
-2026-12-05 격리 환경에서 실제 RIOTX 실행 후 캡처한 최신 화면입니다. 고객 데이터는 포함하지 않습니다. 작업명·연결명은 사용자가 입력한 값이므로 언어를 바꾸어도 유지됩니다. 아래 화면은 한국어 UI이며 [영어 화면](README.md#screenshots)도 확인할 수 있습니다.
+2026년 12월 격리 환경에서 실제 RIOTX 실행 후 캡처한 최신 화면입니다. 고객 데이터는 포함하지 않습니다. 작업명·연결명은 사용자가 입력한 값이므로 언어를 바꾸어도 유지됩니다. 아래 화면은 한국어 UI이며 [영어 화면](README.md#screenshots)도 확인할 수 있습니다.
 
-### 복제와 Redis Cloud 스타일
+### 복제와 ObsidianUI 스타일
 
-소스·타깃 DB 전체 키 수를 상단에 유지하고 데이터 흐름·관측 활동을 표시합니다. 우측 서랍을 접으면 작업 화면이 넓어집니다. 키 수는 비교 범위의 키 수와 다를 수 있습니다.
+소스·타깃 DB 전체 키 수를 상단에 유지하고 데이터 흐름·관측 활동을 표시합니다. 넓은 화면에서는 키 수 표시줄 오른쪽에서, 태블릿에서는 화면 오른쪽에서 모니터 또는 로그를 열고, 제목줄을 끌어 보고 싶은 영역을 드러낼 수 있습니다. **패널 위치**에서 네 모서리를 선택하거나 오른쪽에 다시 고정할 수 있습니다. 마지막 위치는 브라우저가 기억합니다. 휴대폰에서는 실행 이력 옆에 모니터와 로그 버튼이 표시됩니다. 키 수는 비교 범위의 키 수와 다를 수 있습니다.
 
-![복제 현황과 Redis Cloud Light 스타일](docs/screenshots/ko/01-overview.png)
+![복제 현황과 ObsidianUI 라이트 스타일](docs/screenshots/ko/01-overview.png)
 
-### 비교 결과: 같음과 다름
+### 비교 결과
 
-비교 결과와 실행 상태를 구분합니다. **같음**은 선택한 소스 키와 QUICK/FULL 방식의 비교 범위에 해당하고, **다름**은 값·자료형·TTL·타깃 누락 등의 차이가 확인된 경우입니다. 다름은 주황색으로 표시하며 접속/실행 문제인 **비교 오류**와 구분합니다. 빈 범위는 **비교 대상 없음**, 요약이 없으면 **판정 불가**, 취소/중단은 별도 상태로 표시합니다.
+**소스 기준 일치**는 선택한 소스 키가 해당 실행의 QUICK 또는 FULL 기준을 충족했다는 뜻입니다. 기본 결과에는 **타깃 전용 키 미확인**이 함께 표시됩니다. 상위 복제 설정에서 **타깃 전용 키 확인**을 켜면 하위 비교가 같은 범위의 타깃 키도 확인합니다. 실행 이력에는 당시의 검사 방향과 방식이 남습니다.
 
-![선택한 소스 키 범위의 같음 판정](docs/screenshots/ko/02-comparison-same.png)
+![소스 키 범위와 타깃 검사 여부](docs/screenshots/ko/02-comparison-same.png)
 
-![다름 판정과 독립된 비교 실행 이력](docs/screenshots/ko/03-comparison-different.png)
+![양방향 검사에서 확인한 누락 키와 타깃 전용 키](docs/screenshots/ko/03-comparison-different.png)
 
-타깃에만 있는 키는 native 비교 판정에 포함하지 않습니다. QUICK은 값 전체 비교가 아닙니다. 데이터 변경 중에는 일시적 차이가 생길 수 있습니다. 프로세스의 종료 코드만으로 같음·다름을 추정하지 않으며, 과거 실행 스냅샷과 원본 로그는 유지합니다.
+누락 키와 타깃 전용 키는 따로 집계합니다. **양방향 일치**는 두 검사를 모두 마친 경우에 표시합니다. QUICK은 값 비교를 생략합니다. LIVE 중에는 두 검사가 진행되는 동안 데이터가 바뀔 수 있습니다. 역방향 검사는 읽기 전용이며 양쪽 프로필의 마스킹 설정에 따라 최대 10개의 샘플을 제공합니다.
 
 ### 알림 설정·로그·연결 관리
 
-Keyspace 알림은 양쪽에서 자동 탐지합니다. 활동 구독과 서버 설정 변경은 별개이며 서버 변경은 명시적으로 적용해야 합니다. 아래쪽 실행 이력에서 실행을 선택하면 해당 로그로 이동합니다.
+작업을 선택하고 **전체 설정 → 알림 및 입력 설정**을 열면 양쪽의 Keyspace 알림 탐지 상태가 표시됩니다. 버전과 의존성은 상단 **소개**에서 확인합니다. 활동 구독과 서버 설정 변경은 별개이며 서버 변경은 명시적으로 적용해야 합니다. 아래쪽 실행 이력에서 실행을 선택하면 해당 로그로 이동합니다.
 
 ![소스와 타깃의 Keyspace 알림 설정](docs/screenshots/ko/04-notifications.png)
 
@@ -34,20 +36,22 @@ Keyspace 알림은 양쪽에서 자동 탐지합니다. 활동 구독과 서버 
 
 ![연결 프로필과 삭제 옵션](docs/screenshots/ko/06-connections.png)
 
+![다크 모드 연결 설정과 입력 포커스](docs/screenshots/ko/09-connections-dark.png)
+
 ### 전체 설정과 Dark
 
 전체 설정에서 English/Korean 및 System match/Dark를 선택합니다. 기본값은 Korean/System match이고 선택은 브라우저에 저장됩니다. 보조 모달은 화면 가로·세로 50%이며 본문만 스크롤합니다. 삭제한 항목은 전체 설정에서 복원합니다.
 
 ![전체 설정의 언어와 테마](docs/screenshots/ko/07-settings.png)
 
-![Redis Cloud 기준 Dark 스타일](docs/screenshots/ko/08-dark.png)
+![ObsidianUI 다크 스타일](docs/screenshots/ko/08-dark.png)
 
 ## 문서
 
 | 목적 | 문서 |
 | --- | --- |
 | 비교 결과 상태와 영어 대응 | [비교 결과 안내](docs/COMPARISON_RESULTS_KO.md) |
-| Redis Cloud 기준 테마·디자인 토큰 | [테마 설명](docs/DESIGN_REDIS_CLOUD_KO.md) |
+| ObsidianUI 테마·디자인 토큰 | [테마 설명](docs/DESIGN_OBSIDIAN_KO.md) |
 | RIOTX 2 실행 엔진·Pub/Sub·생성 CDC | [기능 안내](docs/RIOTX_2_GUIDE_KO.md) · [검증 결과](docs/RIOTX_2_VALIDATION_KO.md) |
 | MongoDB 일괄 가져오기·Enterprise·중복 감사 | [가져오기 가이드](docs/INGESTION_KO.md) |
 | 처음 사용하기, 작업·파일·로그·테마 | [사용 가이드](docs/USER_GUIDE_KO.md) |
@@ -117,7 +121,7 @@ cp infra/ecs/terraform.tfvars.example infra/ecs/terraform.tfvars
 - 파일 기반 작업의 입력 레코드 집계, 메타데이터 감시, 교체 시 자동 재실행
 - 선택한 Redis 소스·타깃 DB의 키 수를 2초마다 조회
 - 양쪽 keyspace notifications 자동 탐지, 활동 구독과 서버 설정 변경의 분리
-- 우측 모니터·설정·로그·소개 서랍과 좌측 하단 실행 이력 서랍
+- 위치를 옮길 수 있는 모니터·로그 패널과 좌측 하단 실행 이력 서랍
 - 작업·작업공간의 복구 가능한 삭제와 로그 보존
 - 전체 설정의 English/Korean 언어 선택과 System match 기본 테마·Dark 선택
 - 연결 프로필별 삭제 옵션, 사용 중인 실행 보호와 기존 이력 보존
@@ -152,7 +156,7 @@ Python 3.12, JRE 21, SQLite WAL, React 19, Vite 6을 사용합니다. 소개에 
 docker compose build workbench
 docker run --rm --entrypoint python \
   -v "$PWD:/src:ro" -w /src -e DATA_DIR=/tmp/workbench-tests \
-  riotx-workbench:1.0.0 -m unittest discover -s tests -p 'test_*.py'
+  riotx-workbench:2.1.0 -m unittest discover -s tests -p 'test_*.py'
 ./scripts/deploy/validate.sh
 ```
 

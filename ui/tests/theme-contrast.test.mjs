@@ -14,7 +14,7 @@ function luminance(hex){
 }
 for(const theme of ['light','dark'])test(theme+' text, action and status roles meet contrast requirements',()=>{
  const p=palette(theme);
- for(const [a,b,min]of [['--text','--bg',4.5],['--text','--panel',4.5],['--text-muted','--panel',4.5],['--primary-text','--accent',4.5],['--primary-text','--accent-hover',4.5],['--success','--success-bg',4.5],['--warning','--warning-bg',4.5],['--error','--error-bg',4.5],['--input-border','--panel',3]]){
+ for(const [a,b,min]of [['--text','--bg',4.5],['--text','--panel',4.5],['--text-muted','--panel',4.5],['--primary-text','--accent',4.5],['--primary-text','--accent-hover',4.5],['--success','--success-bg',4.5],['--warning','--warning-bg',4.5],['--error','--error-bg',4.5],['--input-border','--panel',3],['--focus-ring','--panel',3],['--source','--source-bg',4.5],['--target','--target-bg',4.5]]){
   const [hi,lo]=[luminance(p[a]),luminance(p[b])].sort((x,y)=>y-x),contrast=(hi+.05)/(lo+.05);
   assert.ok(contrast>=min,`${theme} ${a}/${b}: ${contrast.toFixed(2)} < ${min}`);
  }

@@ -18,6 +18,7 @@ CREATE INDEX IF NOT EXISTS ingest_events_outcome ON ingest_events(run,json_extra
 CREATE TABLE IF NOT EXISTS ingest_keys(
  run TEXT NOT NULL,key_hash TEXT NOT NULL,first_seq INTEGER,last_seq INTEGER,hits INTEGER NOT NULL,
  PRIMARY KEY(run,key_hash));
+CREATE TABLE IF NOT EXISTS live_owned(scope TEXT,key_hash TEXT,PRIMARY KEY(scope,key_hash)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ingest_counts(run TEXT,name TEXT,value INTEGER NOT NULL,PRIMARY KEY(run,name));
 """
 
@@ -32,6 +33,17 @@ class Audit:
     def identity(self, key):
         if isinstance(key,str): key=key.encode()
         return hmac.new(self.secret,key,hashlib.sha256).hexdigest()
+
+    def owns(self, scope, key):
+        return self.db.execute('SELECT 1 FROM live_owned WHERE scope=? AND key_hash=?',
+                               (scope,self.identity(key))).fetchone() is not None
+
+    def set_owned(self, scope, key, owned):
+        with self.db:
+            if owned:
+                self.db.execute('INSERT OR IGNORE INTO live_owned VALUES (?,?)',(scope,self.identity(key)))
+            else:
+                self.db.execute('DELETE FROM live_owned WHERE scope=? AND key_hash=?',(scope,self.identity(key)))
 
     def increment(self, name, count=1):
         self.db.execute('INSERT INTO ingest_counts VALUES(?,?,?) ON CONFLICT(run,name) DO UPDATE SET value=value+excluded.value', (self.run,name,count))

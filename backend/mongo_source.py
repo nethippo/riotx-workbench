@@ -43,6 +43,11 @@ def atomic_manifest(path,data):
     os.replace(temp,path)
 
 
+def manifest_signature(source, target, options, settings):
+    # Keep compatibility with manifests written before endpoint fingerprints.
+    return hashlib.sha256(json.dumps([source['url'],target['url'],options,settings],sort_keys=True).encode()).hexdigest()
+
+
 async def import_mongo(source_profile,target_profile,job,settings,audit,status,directory):
     options=job['ingest'];database=options['database'];collection=options['collection']
     query=options.get('filter',{});validate_filter(query)
@@ -54,7 +59,7 @@ async def import_mongo(source_profile,target_profile,job,settings,audit,status,d
     writer=SafeWriter(target,target_profile,settings,audit,job.get('duplicate_policy','skip'),status)
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True,mode=0o700)
     path=directory/'manifest.json'
-    signature=hashlib.sha256(json.dumps([source_profile['url'],target_profile['url'],options,settings],sort_keys=True).encode()).hexdigest()
+    signature=manifest_signature(source_profile,target_profile,options,settings)
     if path.exists():
         manifest=json.loads(path.read_text())
         if manifest['signature']!=signature:raise ValueError('Resume settings or connection changed')

@@ -41,7 +41,7 @@ WORKBENCH_BIND=127.0.0.1
 WORKBENCH_PORT=8088
 WORKBENCH_TOKEN=<생성된 값을 유지>
 MAX_CONCURRENT_RUNS=1
-RIOTX_IMAGE=riotx-workbench:prod
+RIOTX_IMAGE=riotx-workbench:2.1.0
 ```
 
 `WORKBENCH_TOKEN`은 최소 32자 이상으로 설정합니다. 이 파일과 Docker의 `inspect`/`compose config` 출력에는 비밀값이 들어갈 수 있으므로 공유하지 마세요. 이 예시의 `<...>`를 실제 설정으로 쓰면 안 됩니다.
@@ -103,7 +103,7 @@ chmod 700 backup
 # scripts/deploy/docker.sh stop 실행 후, 로컬 백업 디렉터리에 기록합니다.
 docker run --rm --user 0 --entrypoint sh \
   -v riotx-workbench-prod_app-data:/data:ro \
-  -v "$PWD/backup:/backup" riotx-workbench:prod \
+  -v "$PWD/backup:/backup" riotx-workbench:2.1.0 \
   -c 'umask 077; tar -czf /backup/workbench-data.tgz -C /data .'
 ```
 

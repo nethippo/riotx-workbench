@@ -39,6 +39,10 @@ def effective_job(job, jobs, compare_options):
         unsafe = any(parent_options.get(k) for k in ['key-proc', 'ttl-proc', 'no-ttl', 'ignore-existing', 'merge', 'mem-limit', 'limit', 'skip', 'no-stream-id', 'dry-run'])
         if unsafe or str(parent_options.get('mode', 'SCAN')).upper() == 'LIVEONLY':
             result['inheritance_error'] = '상위 sync의 변환·부분 선택을 전체 비교로 재현할 수 없습니다. 비교 범위를 검토하세요.'
+    result['check_target_keys'] = parent.get('check_target_keys', False)
+    if engine(parent) == 'managed' and 'key-exclude' in supported:
+        options['key-exclude'] = ['wb:dedup:*']
+    result['live_comparison'] = str(parent_options.get('mode', 'SCAN')).upper() in {'LIVE', 'LIVEONLY'}
     options['quick'] = mode == 'QUICK'
     result.update(parent_job_id=parent['id'], workspace=parent['workspace'],
                   source_id=parent['source_id'], target_id=parent['target_id'], options=options,

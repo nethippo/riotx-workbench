@@ -35,9 +35,9 @@ from .deletion import deletion_targets, active_deletion_runs
 from .source_files import metadata, fingerprint, parser_key, inspect_file
 from .audit import Audit, SCHEMA as AUDIT_SCHEMA
 from . import runtime_adapters as adapters
-from . import comparison_results
+from . import comparison_results, target_keys
 from .ingest import replicate as managed_replicate, client as binary_client
-from .mongo_source import import_mongo, mongo_client, validate_filter
+from .mongo_source import import_mongo, mongo_client, validate_filter, manifest_signature
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.getenv("DATA_DIR", str(ROOT / "data")))
@@ -218,6 +218,7 @@ class Job(BaseModel):
     redis_command: str = ""
     key_template: str = ""
     file_id: str = ""
+    check_target_keys: bool = False
     watch_file: bool = True
     duplicate_policy: Literal['off','skip','observe'] = 'off'
     ingest: dict = Field(default_factory=dict)
@@ -567,12 +568,38 @@ def build_command(job, run_id):
     return args, env
 
 
+def endpoint_signature(job):
+    # Store only a digest of routing information. Credential rotation is independent.
+    routes = []
+    for field in ('source_id', 'target_id'):
+        if not job.get(field) or (field == 'source_id' and job.get('connector', {}).get('generated')):
+            routes.append(None)
+            continue
+        p = secret_profile(job[field])
+        routes.append([p.get('product', 'redis'), p['url'], bool(p.get('cluster')), p.get('connector', {}).get('http_path')])
+    return hashlib.sha256(json.dumps(routes, sort_keys=True).encode()).hexdigest()
+
+
+def check_cdc_checkpoint(job):
+    previous = next((r for r in reversed(objects('run')) if r.get('job_id') == job.get('id')
+                     and r['snapshot']['kind'] in adapters.CDC), None)
+    if previous and previous['snapshot'].get('_endpoint_signature') != endpoint_signature(job):
+        raise HTTPException(409, 'CDC checkpoint endpoint changed or is unknown. Save as a new CDC job for a fresh checkpoint.')
+
+
+def verify_run_endpoints(job):
+    if '_endpoint_signature' in job and job['_endpoint_signature'] != endpoint_signature(job):
+        raise HTTPException(409, 'Run endpoints changed. Review the connection settings and start a new run.')
+
+
 async def preflight(job):
     if job.get("inheritance_error"):
         raise HTTPException(422, job["inheritance_error"])
     if job.get("comparison_disabled"):
         raise HTTPException(422, "상위 복제 설정에서 비교가 비활성화되어 있습니다. 비교 방식을 QUICK 또는 FULL로 변경하세요")
     build_command(job, "validate")
+    if job['kind'] in adapters.CDC:
+        check_cdc_checkpoint(job)
     if is_managed(job):
         source=secret_profile(job['source_id']);target=secret_profile(job['target_id'])
         await probe(source);await probe(target)
@@ -599,11 +626,15 @@ async def preflight(job):
         if int(version.split('.')[0])<6:raise HTTPException(422,'SCAN TYPE requires Redis 6 or later; remove the type filter')
     if job['kind']=='pubsub':
         # Conservative cycle prevention across configured bridges, including stopped jobs.
-        edges=[(endpoint(j.get('source_id')),endpoint(j.get('target_id'))) for j in objects('job') if j['kind']=='pubsub' and j.get('id')!=job.get('id')]
-        pending=[endpoint(job['target_id'])];seen=set()
+        def service(ident):
+            # Redis Pub/Sub channels are shared across logical databases.
+            return endpoint(ident)[1:3]
+        edges=[(service(j['source_id']),service(j['target_id'])) for j in objects('job')
+               if j['kind']=='pubsub' and j.get('id')!=job.get('id') and j.get('source_id') and j.get('target_id')]
+        pending=[service(job['target_id'])];seen=set()
         while pending:
             node=pending.pop()
-            if node==endpoint(job['source_id']):raise HTTPException(409,'Pub/Sub bridge cycle is not allowed')
+            if node==service(job['source_id']):raise HTTPException(409,'Pub/Sub bridge cycle is not allowed')
             if node in seen:continue
             seen.add(node);pending.extend(b for a,b in edges if a==node)
     for r in objects("run"):
@@ -632,6 +663,30 @@ async def scrape_metrics(run_id, port):
             await asyncio.sleep(2)
 
 
+async def finish_target_check(run, forward, profiles):
+    job = run['snapshot']
+    reverse = {'status':'INCOMPLETE', 'started_at':now()}
+    forward['target_check'] = reverse
+    if forward['status'] not in {'SAME','DIFFERENT','EMPTY'}:
+        reverse['reason'] = 'forward'
+    elif any(job.get('options', {}).get(k) for k in ('key-proc','mem-limit','skip','stream-prune','dry-run')):
+        reverse.update(status='UNSUPPORTED', reason='scope')
+    else:
+        put('run', get('run', run['id']) | {'comparison_result':forward,'exit_code':run['exit_code']})
+        try:
+            await target_keys.inspect_target(*profiles, job['options'], cipher, reverse)
+        except (ValueError, TypeError, StopIteration, RuntimeError) as exc:
+            reverse.update(status='INCOMPLETE', reason='scope')
+            add_log(run['id'], safe_error(exc), 'WARN')
+        except Exception as exc:
+            reverse.update(status='INCOMPLETE', reason='read-error')
+            add_log(run['id'], safe_error(exc), 'WARN')
+        finally:
+            reverse['ended_at'] = now()
+            put('run', get('run', run['id']) | {'comparison_result':forward,'exit_code':run['exit_code']})
+    reverse['ended_at'] = now()
+
+
 async def execute_run(run):
     ident = run["id"]
     collector = None
@@ -643,10 +698,16 @@ async def execute_run(run):
                 return
             run.update(status="STARTING", started_at=now())
             put("run", run)
+            verify_run_endpoints(run['snapshot'])
+            if run.get('resume_endpoints') and run['resume_endpoints'] != endpoint_signature(run['snapshot']):
+                raise HTTPException(409,'Resume settings or connection changed')
             if is_managed(run['snapshot']):
                 await execute_managed(run)
                 return
-            args, env = build_command(run["snapshot"], ident)
+            job = run['snapshot']
+            reverse_profiles = ((secret_profile(job['source_id']), secret_profile(job['target_id']))
+                                if job['kind']=='compare' and job.get('check_target_keys') else None)
+            args, env = build_command(job, ident)
             port = next(n for n in range(9200, 9300) if n not in reserved_ports) if "--metrics" in args else None
             if port is not None:reserved_ports.add(port)
             if "--metrics" in args:
@@ -682,7 +743,13 @@ async def execute_run(run):
             run.update(status="CANCELLED" if cancelled else "SUCCEEDED" if code == 0 else "FAILED", exit_code=code,
                 ended_at=now(), validation="NOT_RUN")
             if run['snapshot']['kind']=='compare':
-                run['comparison_result']=comparison_results.verdict(run,comparison_evidence)
+                forward = comparison_results.verdict(run, comparison_evidence)
+                if reverse_profiles and not cancelled:
+                    # The native process has exited. Cancellation now targets the async scan.
+                    processes.pop(ident, None)
+                    await finish_target_check(run, forward, reverse_profiles)
+                    run['ended_at'] = now()
+                run['comparison_result'] = forward
             if run["snapshot"]["kind"] == "file-export" and code == 0:
                 run["artifact"] = ident + ".json"
             put("run", run)
@@ -781,7 +848,7 @@ async def lifespan(app):
     db.close()
 
 
-app = FastAPI(title="RIOTX Workbench", lifespan=lifespan)
+app = FastAPI(title="RIOTX Workbench", version=RUNTIME["workbench_version"], lifespan=lifespan)
 
 
 @app.exception_handler(HTTPException)
@@ -948,12 +1015,27 @@ async def resume_ingest(ident: str):
     if r['status'] in ACTIVE or r['snapshot']['kind']!='mongo-import':raise HTTPException(409,'Only an interrupted MongoDB batch can be resumed')
     if r['status']=='SUCCEEDED':raise HTTPException(409,'This import already completed')
     j=resolve_job(get('job',r['job_id']))
-    saved={k:v for k,v in r['snapshot'].items() if k!='_ingest_settings'}
-    if j!=saved:raise HTTPException(409,'Job settings changed; create a new run')
+    saved = {k:v for k,v in r['snapshot'].items() if not k.startswith('_')}
+    # Compare the settings that define this import. Display names and later model
+    # defaults are not part of the saved Mongo cursor or Redis mapping.
+    resume_fields = ('kind','source_id','target_id','ingest','duplicate_policy','options')
+    verify_run_endpoints(r['snapshot'])
+    if any(j.get(k) != saved.get(k) for k in resume_fields):raise HTTPException(409,'Job settings changed; create a new run')
     await preflight(j)
     if resolve_job(get('job',r['job_id']))!=j:raise HTTPException(409,'Job settings changed during validation')
     r=get('run',ident)
     if r['status'] in ACTIVE:raise HTTPException(409,'This run is already active')
+    snapshot = r['snapshot']
+    verify_run_endpoints(snapshot)
+    if '_endpoint_signature' not in snapshot:
+        manifest = DATA/'ingest'/ident/'manifest.json'
+        if manifest.exists():
+            expected = manifest_signature(secret_profile(j['source_id']),secret_profile(j['target_id']),
+                                          snapshot['ingest'],snapshot['_ingest_settings'])
+            if json.loads(manifest.read_text()).get('signature') != expected:
+                raise HTTPException(409,'Resume settings or connection changed')
+        # Bind legacy queue execution too, preserving the historical snapshot.
+        r['resume_endpoints'] = endpoint_signature(j)
     r.update(status='QUEUED',ended_at=None,exit_code=None,resumed_at=now())
     put('run',r);run_tasks[ident]=asyncio.create_task(execute_run(r))
     return r
@@ -961,7 +1043,7 @@ async def resume_ingest(ident: str):
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "riotx": RUNTIME["version"], "capabilities_ready": all(k in capabilities for k in KINDS)}
+    return {"status": "ok", "workbench": RUNTIME["workbench_version"], "riotx": RUNTIME["version"], "capabilities_ready": all(k in capabilities for k in [*KINDS,'sync'])}
 
 
 comparison_cache = {}
@@ -969,7 +1051,25 @@ comparison_cache = {}
 
 def public_run(run):
     if run['snapshot']['kind']!='compare':return run
-    if run.get('comparison_result'):return run
+    if run.get('comparison_result'):
+        result = run['comparison_result']
+        if result['status'] == 'SAME' and (not result.get('matching') or result['matching'] != result.get('source_total')):
+            result = result | {'status':'UNDETERMINED'}
+        reverse = result.get('target_check')
+        if reverse and not reverse.get('masked', True) and reverse.get('samples'):
+            # Only disclose opt-in names while both connections still allow it.
+            try:
+                masked = any(secret_profile(run['snapshot'][k]).get('mask_keys', True) for k in ('source_id','target_id'))
+            except HTTPException:
+                masked = True
+            samples = [] if masked else [target_keys.sample_name(cipher.decrypt(v.encode())) for v in reverse['samples']]
+            result = result | {'target_check':reverse | {'samples':samples,'masked':masked}}
+        overall = comparison_results.overall_status(result)
+        if run['status'] in ACTIVE:
+            overall = 'PENDING'
+        if run['status'] in {'CANCELLED','UNKNOWN'}:
+            overall = 'INCOMPLETE'
+        return run | {'comparison_result':result | {'overall_status':overall}}
     if run['status'] in ACTIVE:return run | {'comparison_result':comparison_results.verdict(run)}
     key=(run['id'],run['status'],run.get('exit_code'),run.get('ended_at'))
     if key not in comparison_cache:
@@ -981,11 +1081,13 @@ def public_run(run):
 
 @app.get("/api/state")
 async def state():
-    return {"jobs": [resolve_job(j) | {"source_status": file_status(j)} for j in objects("job")], "runs": [public_run(r) for r in objects("run")[-200:]], "profiles": [public_profile(p["id"]) for p in objects("profile")],
+    runs = objects('run')
+    recent = {r['id'] for r in [r for r in runs if r['status'] not in ACTIVE][-200:]}
+    return {"jobs": [resolve_job(j) | {"source_status": file_status(j)} for j in objects("job")], "runs": [public_run(r) for r in runs if r["status"] in ACTIVE or r["id"] in recent], "profiles": [public_profile(p["id"]) for p in objects("profile")],
         "telemetry": telemetry, "activity": list(activity)[:150], "series": dict(series), "metrics": metrics,
         "deletions": [d for d in objects("deletion") if not d.get("restored_at")],
         "files": objects("file"), "runtime": RUNTIME, "release": latest_release, "max_runs": MAX_RUNS, "ingest_defaults": ingest_defaults().model_dump(),
-        "demo_enabled": os.getenv("DEMO_ENABLED") == "true", "time": now()}
+        "capabilities_ready": all(k in capabilities for k in [*KINDS,"sync"]), "demo_enabled": os.getenv("DEMO_ENABLED") == "true", "time": now()}
 
 
 @app.get("/api/capabilities")
@@ -998,7 +1100,7 @@ async def about():
     return {"runtime": RUNTIME, "release": latest_release,
         "dependencies": {name: importlib.metadata.version(name) for name in ["fastapi", "uvicorn", "redis", "httpx", "cryptography", "prometheus-client", "pymongo"]},
         "python": os.sys.version.split()[0], "java": "Eclipse Temurin JRE 21", "frontend": "React 19 · Vite 6 · Phosphor Icons · Recharts",
-        "storage": "SQLite WAL / encrypted profiles / persistent Docker volume", "build": "1.0.0",
+        "storage": "SQLite WAL / encrypted profiles / persistent Docker volume", "build": RUNTIME["workbench_version"],
         "limitations": ["Pub/Sub 알림은 유실될 수 있으며 감사 로그가 아닙니다", "키 수 일치는 데이터 일치를 보장하지 않습니다", "Cluster 관측은 primary 노드에 직접 접근할 수 있어야 합니다", "Memcached 실행은 연결 어댑터 미지원", "SQL·SpEL은 신뢰할 수 있는 운영자만 사용하세요"]}
 
 
@@ -1018,9 +1120,6 @@ async def update_profile(ident: str, body: Profile):
     p = body.model_dump() | {"id": ident}
     if body.password is None:
         p["password"] = old.get("password", "")
-    if any(r['snapshot']['kind'] in adapters.CDC and ident in {r['snapshot'].get('source_id'),r['snapshot'].get('target_id')}
-           for r in objects('run')) and (p['url']!=old['url'] or p.get('product','redis')!=old.get('product','redis') or p.get('connector',{})!=old.get('connector',{})):
-        raise HTTPException(409,'CDC endpoint identity is immutable after its first run; create a new profile and job')
     task = subscriber_tasks.pop(ident, None)
     if task:
         task.cancel()
@@ -1244,6 +1343,8 @@ async def queue_run(ident: str, automatic: bool = False):
         if automatic and not j.get("watch_file", True):
             raise HTTPException(409, "자동 가져오기가 비활성화되었습니다")
         j = j | {"file_source": source}
+    if j['kind'] in adapters.CDC or j['kind'] in {'mongo-import','compare'}:
+        j = j | {'_endpoint_signature':endpoint_signature(j)}
     if is_managed(j):
         j=j|{'_ingest_settings':ingest_settings(j)}
     run = {"id": uid(), "job_id": ident, "snapshot": j | {"_execution":{"engine":adapters.engine(j),"command":adapters.cli(j),"runtime_version":RUNTIME["version"],"options":adapters.normalize_options(j)}}, "status": "QUEUED", "created_at": now(), "validation": "NOT_RUN", "trigger": "file-change" if automatic else "manual"}
@@ -1287,6 +1388,7 @@ async def connector_state(ident: str):
     run=get('run',ident);job=run['snapshot']
     if job['kind'] not in adapters.CDC:raise HTTPException(422,'This run is not a CDC job')
     scope='wb:cdc:'+job['id']+':'
+    verify_run_endpoints(job)
     c=binary_client(secret_profile(job['target_id']));items=[]
     try:
         for key in [scope+'offsets']:
@@ -1316,7 +1418,7 @@ async def events(ident: str, request: Request):
             for row in rows:
                 seq = row["seq"]
                 yield f"id: {seq}\nevent: log\ndata: {row['body']}\n\n"
-            yield f"event: state\ndata: {json.dumps(get('run', ident))}\n\n"
+            yield f"event: state\ndata: {json.dumps(public_run(get('run', ident)))}\n\n"
             await asyncio.sleep(2)
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 

@@ -1,7 +1,7 @@
 # Optional continuous source-only TTL workload. Use together with compose.yaml.
 services:
   ttl-generator:
-    image: riotx-workbench:1.0.0
+    image: riotx-workbench:2.1.0
     command: ["python", "/app/ttl-load-generator.py"]
     environment:
       REDIS_URL: redis://source:6379/0

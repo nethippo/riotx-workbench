@@ -1,38 +1,42 @@
-# RIOTX Workbench
+# RIOTX Workbench 2.1.0
 
 **English** | [한국어 (Korean)](README-ko.md)
 
 A web workbench for Redis migration, live replication, imports, and result comparison. Configure multiple jobs, inspect their actual execution logs, and monitor source and target activity. React, FastAPI, and RIOTX ship together in one Docker image.
 
+Workbench follows the major version of its bundled RIOTX runtime. Workbench minor and patch versions track Workbench releases independently.
+
 ## Screenshots
 
-Captured on **December 5, 2026**, using actual RIOTX runs against isolated test databases. These screenshots contain generated fixtures, not customer data. Job and connection names are user content and remain unchanged when switching languages. [Korean screenshots and documentation](README-ko.md#ui-주요-화면) are also available.
+Captured in **December 2026**, using actual RIOTX runs against isolated test databases. These screenshots contain generated fixtures, not customer data. Job and connection names are user content and remain unchanged when switching languages. [Korean screenshots and documentation](README-ko.md#ui-주요-화면) are also available.
 
-### Replication and the Redis Cloud style
+### Replication and the ObsidianUI style
 
-The workspace keeps source and target database key totals visible above the data flow and activity graph. Collapse the right drawer to expand the canvas. Database totals are distinct from the keys included in a comparison.
+The workspace keeps source and target database key totals visible above the data flow and activity graph. On wide screens, open Monitor or Logs from the right end of the key totals bar. On tablets, use the right edge. Drag the panel header to uncover the area you are working on, or use **Panel position** to select a corner or dock it again. The panel remembers its position. On phones, the controls sit beside execution history. Database totals are distinct from the keys included in a comparison.
 
-![Replication overview with Redis Cloud inspired light colors](docs/screenshots/en/01-overview.png)
+![Replication overview with ObsidianUI-inspired light colors](docs/screenshots/en/01-overview.png)
 
-### Comparison results: Same and Different
+### Comparison results
 
-**Same** and **Different** describe the data verdict, independently of process status. A difference uses an amber status, while a connection or execution problem displays **Comparison error**. Empty input displays **No keys to compare**; missing evidence displays **Undetermined**. Cancelled and interrupted comparisons remain separate.
+**Source keys match** reports the selected source keys at the configured QUICK or FULL level. The default result also says **Target-only keys not checked**. Enable **Check for target-only keys** in the parent replication settings to scan the target within the same key scope. The comparison history records the direction and mode used by each run.
 
-![Same within the selected source-key scope](docs/screenshots/en/02-comparison-same.png)
+![Source keys match in the selected scope](docs/screenshots/en/02-comparison-same.png)
 
-![Different with independent comparison history](docs/screenshots/en/03-comparison-different.png)
+![Missing and target-only keys in a bidirectional comparison](docs/screenshots/en/03-comparison-different.png)
 
-Verdicts apply to the **selected source keys and comparison mode at execution time**. Keys found only in the target are outside the native comparator's verdict. QUICK does not compare complete values. Changing data may produce temporary differences. The workbench never infers equality from matching key totals or exit code 0 alone, and retains original exit codes, snapshots, and logs.
+The result shows missing and target-only keys independently. **Match in both directions** requires complete checks in both directions. QUICK skips values. During LIVE replication, both passes observe changes over time. The reverse check reads Redis and retains up to ten sample names according to profile masking preferences.
 
 ### Notifications, execution logs, and connections
 
-Detect keyspace notification settings independently on both endpoints. Activity subscriptions and deliberate Redis server configuration changes are separate controls. The execution history drawer opens upward and links to the selected run's logs.
+Select a job and open **Global settings → Notifications and input settings** to see keyspace notification status for each endpoint. Open **About** in the top bar for runtime versions and dependencies. Activity subscriptions and deliberate Redis server configuration changes are separate controls. The execution history drawer opens upward and links to the selected run's logs.
 
-![Source and target notification detection in the settings drawer](docs/screenshots/en/04-notifications.png)
+![Source and target notification detection in Global settings](docs/screenshots/en/04-notifications.png)
 
 ![Comparison logs and execution history drawer](docs/screenshots/en/05-logs.png)
 
 ![Connection profiles and profile deletion options](docs/screenshots/en/06-connections.png)
+
+![Connection settings and field focus in dark mode](docs/screenshots/en/09-connections-dark.png)
 
 ### Global settings and dark mode
 
@@ -40,7 +44,7 @@ Select English/Korean and System match/Dark in Global settings. The defaults are
 
 ![Global language and theme settings](docs/screenshots/en/07-settings.png)
 
-![Redis Cloud inspired dark colors](docs/screenshots/en/08-dark.png)
+![ObsidianUI-inspired dark colors](docs/screenshots/en/08-dark.png)
 
 ## Quick start: local demo
 
@@ -73,7 +77,7 @@ The default Compose project creates two dedicated demo Redis instances and demo 
 - Redis Enterprise Proxy/Bloom defaults, exact existence checks after Bloom positives, and duplicate-key dashboards linked to audit events.
 - File-specific input counts, metadata-based change detection, atomic replacement, and automatic reimport after the first manual execution.
 - Source/target database key totals sampled every two seconds, separate notification detection and activity observation, and masked credentials/logs.
-- Redis Cloud inspired light/dark colors, English/Korean UI, right-side inspector drawers, and an upward-opening execution history drawer.
+- ObsidianUI-inspired light/dark colors, English/Korean UI, right-side inspector drawers, and an upward-opening execution history drawer.
 - Official stable-release update notices based on [redis/riotx-dist](https://github.com/redis/riotx-dist).
 
 ## Production Docker deployment
@@ -118,7 +122,7 @@ Detailed guides are currently written in Korean. Start with [README-ko.md](READM
 | Comparison verdicts and verification | [Comparison results](docs/COMPARISON_RESULTS_KO.md) |
 | RIOTX 2 engines, Pub/Sub, and generated CDC | [Feature guide](docs/RIOTX_2_GUIDE_KO.md) · [Validation](docs/RIOTX_2_VALIDATION_KO.md) |
 | MongoDB, Enterprise, and duplicate auditing | [Ingestion guide](docs/INGESTION_KO.md) |
-| Redis Cloud colors and design tokens | [Theme reference](docs/DESIGN_REDIS_CLOUD_KO.md) |
+| ObsidianUI colors and design tokens | [Theme reference](docs/DESIGN_OBSIDIAN_KO.md) |
 | Docker / AWS ECS deployment | [Docker](docs/DEPLOY_DOCKER_KO.md) · [ECS](docs/DEPLOY_ECS_KO.md) |
 | Operations, backup, and update policies | [Guidelines](docs/GUIDELINES_KO.md) |
 | Architecture and APIs | [Technical notes](docs/TECHNICAL_NOTES_KO.md) |
@@ -150,7 +154,7 @@ tests/              Backend unit tests and isolated integration tests
 docker compose build workbench
 docker run --rm --entrypoint python \
   -v "$PWD:/src:ro" -w /src -e DATA_DIR=/tmp/workbench-tests \
-  riotx-workbench:1.0.0 -m unittest discover -s tests -p 'test_*.py'
+  riotx-workbench:2.1.0 -m unittest discover -s tests -p 'test_*.py'
 ./scripts/deploy/validate.sh
 ```
 

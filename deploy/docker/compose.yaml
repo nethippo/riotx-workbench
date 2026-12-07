@@ -1,7 +1,7 @@
 name: riotx-workbench-prod
 services:
   workbench:
-    image: ${RIOTX_IMAGE:-riotx-workbench:prod}
+    image: ${RIOTX_IMAGE:-riotx-workbench:2.1.0}
     build:
       context: ../..
     ports:

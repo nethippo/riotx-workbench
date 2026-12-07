@@ -29,7 +29,7 @@ Workbench는 Docker 내부 주소를 계속 사용하며, 키 수와 활동 관�
 이 소스 폴더에서 `docker compose up -d --no-build`로 실행할 수 있습니다.
 AMD64 서버에서는 제공한 Dockerfile로 다시 빌드하세요.
 
-- 이미지: `riotx-workbench:1.0.0`
+- 이미지: `riotx-workbench:2.1.0`
 - 포함 RIOTX: **2.0.0** / 최소 지원 기준: **1.15.1**
 - 공식 배포 원본: https://github.com/redis/riotx-dist
 - ZIP SHA-256: `e30729e7e688f21ac8508ac93154456260ee01d82113eb5261a11622f8ff0407`
@@ -41,7 +41,7 @@ AMD64 서버에서는 제공한 Dockerfile로 다시 빌드하세요.
 1. `실시간 복제`를 선택하고 실행합니다. 연필 버튼으로 옵션을 편집합니다.
 2. `데모 활동 생성`은 이 프로젝트 전용 source Redis의 `workbench:demo:*` 키만 기록합니다.
 3. 상단 소스·타깃 키 수와 실시간 활동을 확인합니다.
-4. 설정에서 알림 탐지·활동 구독·서버 알림 설정을, 로그에서 실행별 로그를 확인합니다.
+4. 전체 설정 → 알림 및 입력 설정에서 알림 탐지·활동 구독·서버 알림 설정을, 로그에서 실행별 로그를 확인합니다.
 5. 소개에서 포함·최소 지원 버전, 의존성, 공식 최신 버전을 확인합니다.
 6. 연결 관리에서 Redis 프로필을 추가하고 여러 업무/잡을 생성합니다.
 
@@ -92,7 +92,7 @@ python3 scripts/update-riotx.py --apply
 docker compose up -d --build
 ```
 
-`--apply`는 공식 안정 릴리스 ZIP을 내려받아 SHA-256을 검증하고 Dockerfile/runtime.json을 갱신합니다.
+`--apply`는 공식 안정 릴리스 ZIP을 내려받아 SHA-256을 검증하고 Dockerfile/runtime.json을 갱신합니다. 내장 RIOTX의 메이저 번호가 바뀌면 Workbench의 마이너·패치를 유지하여 UI 패키지 버전과 Compose 이미지 참조도 함께 갱신합니다.
 컨테이너를 자동 재시작하거나 실행 중 바이너리를 교체하지 않습니다.
 최소 지원 버전은 검증한 기준을 유지합니다. 업데이트 후 테스트를 다시 실행하세요.
 컨테이너 시작 시 실제 RIOTX 버전과 manifest 일치를 확인합니다.
@@ -121,7 +121,7 @@ docker run --rm --entrypoint python \
   -v "$PWD/tests:/app/tests:ro" \
   -v "$PWD/scripts:/app/scripts:ro" \
   -v "$PWD/deploy/docker/.env.example:/app/deploy/docker/.env.example:ro" \
-  riotx-workbench:1.0.0 -m unittest discover -s tests -p 'test_*.py' -v
+  riotx-workbench:2.1.0 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 아래 통합 테스트는 데모 데이터와 알림 설정을 변경하고 기존 데모 실행을 취소합니다. 사용 중인 배포가 아닌 별도의 테스트 환경에서만 실행하세요.
@@ -221,21 +221,21 @@ docker logs --tail 20 riotx-workbench-ttl-generator-1
 docker exec riotx-workbench-ttl-generator-1 cat /data/ttl-load-status.json
 ```
 
-설정은 overlay의 `LOAD_KEYS`, `LOAD_BURST_SECONDS`, `LOAD_PAUSE_SECONDS`, `LOAD_TTL_SECONDS`, `LOAD_BATCH_SIZE`, `LOAD_PREFIX`로 변경합니다. Docker 이미지는 기존 `riotx-workbench:1.0.0`을 재사용하며 생성 스크립트는 읽기 전용으로 마운트합니다.
+설정은 overlay의 `LOAD_KEYS`, `LOAD_BURST_SECONDS`, `LOAD_PAUSE_SECONDS`, `LOAD_TTL_SECONDS`, `LOAD_BATCH_SIZE`, `LOAD_PREFIX`로 변경합니다. Docker 이미지는 기존 `riotx-workbench:2.1.0`을 재사용하며 생성 스크립트는 읽기 전용으로 마운트합니다.
 
 실제 실행 검증: 첫 주기 10,000건/5.0026초, 두 번째 주기 10,000건/5.0032초, 주기 사이 대기 약 60초. 다음 주기에서 첫 주기의 키가 만료됨을 확인했습니다. `../riotx-load-first-burst.json`, `../riotx-load-repeat.json` 참조.
 
 
 ## 우측 플로팅 서랍 패널
 
-우측 가장자리의 **모니터·설정·로그·소개** 버튼으로 해당 패널을 펼칩니다. 선택된 버튼을 다시 누르거나 패널의 접기 버튼/`Esc`로 닫습니다.
+**모니터·로그** 버튼은 1100px 이상의 창에서 키 수 표시줄 오른쪽에, 태블릿에서는 화면 오른쪽 가장자리에 있습니다. 휴대폰에서는 하단 실행 이력 옆에 두 버튼을 배치합니다. **전체 설정**과 **소개**는 상단 메뉴에서 엽니다. 선택된 버튼을 다시 누르거나 패널의 접기 버튼/`Esc`로 닫습니다.
 
-- 기본은 접힌 상태이며 마지막 열림 상태와 선택 메뉴를 브라우저에 기억합니다.
-- 데스크톱에서는 패널을 접으면 중앙 작업 화면과 그래프가 자동으로 넓어지고, 펼치면 패널 너비만큼 공간을 조정합니다.
-- 좁은 화면에서는 중앙 화면 위에 서랍이 겹쳐 표시됩니다. 우측 버튼은 계속 접근할 수 있고 가로 넘침을 만들지 않습니다.
+- 기본은 접힌 상태입니다. 제목줄을 끌거나 **패널 위치**에서 모서리를 선택하면 독립된 패널로 이동합니다. **오른쪽에 고정**을 선택하면 원래 배치로 돌아갑니다. 마지막 열림 상태와 선택 메뉴, 상대 위치는 브라우저에 저장됩니다.
+- 넓은 창에서 오른쪽에 고정하면 중앙 화면이 패널 너비를 확보합니다. 패널을 이동하거나 접으면 중앙 화면과 그래프가 넓어집니다.
+- 좁은 화면에서는 중앙 화면 위에 서랍이 겹쳐 표시됩니다. 제목줄과 위치 메뉴로 패널을 옮기거나 접을 수 있습니다.
 - 소스·타깃 키 수는 항상 서랍 위에 남습니다. 페이지를 스크롤해도 고정 키 수 영역 바로 아래로 서랍 위치가 조정됩니다.
 - 패널 본문은 독립적으로 스크롤합니다. 본문에 키보드 포커스를 주고 PageUp/PageDown도 사용할 수 있습니다. 메뉴를 바꾸면 내용의 맨 위에서 시작합니다.
-- 같은 메뉴를 접었다 펼칠 때는 설정 초안과 로그 검색을 유지합니다. 닫힌 패널은 키보드/접근성 탐색에서 제외되고 닫을 때 해당 우측 버튼으로 포커스를 돌려줍니다.
+- 로그를 접었다 펼칠 때는 검색어를 유지합니다. 닫힌 패널은 키보드/접근성 탐색에서 제외되고 닫을 때 해당 우측 버튼으로 포커스를 돌려줍니다.
 - 실행 이력이나 비교 로그 바로가기를 누르면 로그 서랍이 자동으로 열립니다.
 
 이번 적용은 실행 중인 백엔드 컨테이너를 유지한 정적 UI 교체로 진행했습니다. Docker 배포 이미지에도 동일 UI를 포함했습니다.

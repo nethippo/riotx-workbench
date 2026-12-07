@@ -1,6 +1,6 @@
 # Workbench 디자인 테마 (이전 Redis Insight 기준)
 
-2026-12-05부터 [Redis Cloud 기준 테마](DESIGN_REDIS_CLOUD_KO.md)를 적용합니다. 아래는 이전 스타일의 근거를 보존한 기록입니다.
+Workbench 2.1의 현재 기준은 [ObsidianUI 테마](DESIGN_OBSIDIAN_KO.md)입니다. 1.0의 후속 팔레트는 [Redis Cloud 테마 기록](DESIGN_REDIS_CLOUD_KO.md)에 있습니다. 아래는 이전 스타일의 근거를 보존한 기록입니다.
 
 ## 기준과 파일 구성
 

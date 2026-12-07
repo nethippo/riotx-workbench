@@ -31,7 +31,14 @@ if ARGV[3]=='json' then
 end
 if exists==1 then return 2 else return 1 end
 """
-DUMP = "return {redis.call('DUMP',KEYS[1]) or false,redis.call('PTTL',KEYS[1])}"
+FILTERED_DUMP = """
+local t=redis.call('TYPE',KEYS[1]).ok
+if t=='none' then return {false,-2} end
+if ARGV[1]~='' and t~=ARGV[1] then return {false,-3} end
+local size=redis.call('MEMORY','USAGE',KEYS[1])
+if size and size>tonumber(ARGV[2]) then return {false,-4} end
+return {redis.call('DUMP',KEYS[1]),redis.call('PTTL',KEYS[1])}
+"""
 
 
 def client(profile, binary=True):
@@ -84,7 +91,7 @@ class SafeWriter:
         except RedisError as exc:
             self.bloom=False;self.status(bloom_state='fallback',bloom_error=type(exc).__name__)
 
-    async def write(self,key,value,*,ttl=0,storage='dump',phase='scan'):
+    async def write(self,key,value,*,ttl=0,expires_at=None,storage='dump',phase='scan'):
         if isinstance(key,str):key=key.encode()
         if key.startswith(INTERNAL_PREFIX):raise ValueError('Reserved metadata key prefix')
         hit=await self.check(key)
@@ -94,6 +101,11 @@ class SafeWriter:
                 self.audit.finish(seq,'skipped',duplicate=True,evidence='exists')
                 await self.remember(key)
                 return 'skipped'
+            if expires_at is not None:
+                ttl = int((expires_at - time.monotonic()) * 1000)
+                if ttl <= 0:
+                    self.audit.finish(seq, 'expired', evidence='expired-before-write')
+                    return 'expired'
             if storage=='dump':
                 result=await self.target.eval(RESTORE,1,key,max(0,int(ttl)),value,self.policy)
             else:
@@ -120,30 +132,36 @@ async def replicate(source_profile,target_profile,job,settings,audit,status):
     writer=SafeWriter(target,target_profile,settings,audit,policy,status)
     pubsubs=[];subclients=[];tasks=[];queue=asyncio.Queue(maxsize=2048)
     pattern=options.get('key-pattern','*')
+    key_type = options.get('key-type')
+    track_ownership = bool(key_type)
+    scope = hashlib.sha256(json.dumps([job.get('id'), source_profile['url'], target_profile['url'],
+                                      pattern, key_type]).encode()).hexdigest()
     def eligible(key):
         text=key.decode('utf8','surrogateescape') if isinstance(key,bytes) else key
         return not key.startswith(INTERNAL_PREFIX) and fnmatch.fnmatchcase(text,pattern)
     async def copy(key,phase):
         if not eligible(key):return
-        if options.get('key-type') and (await source.type(key)).decode()!=options['key-type']:return
-        size=await source.memory_usage(key)
-        if size and size>settings['max_document_mib']*1024*1024:
+        started = time.monotonic()
+        # Check type and size in the same source operation as the dump. A type
+        # change during a separate TYPE check must not leak across the filter.
+        payload, ttl = await source.eval(FILTERED_DUMP, 1, key, key_type or '', settings['max_document_mib']*1024*1024)
+        if ttl == -4:
             raise ValueError('Managed replication key exceeds configured size; use native RIOTX for chunked big keys')
-        started=time.monotonic();payload,ttl=await source.eval(DUMP,1,key)
-        if payload is None or ttl==-2:
-            if phase=='live':
+        if payload is None or ttl in {-2,-3}:
+            if phase=='live' and (not track_ownership or audit.owns(scope,key)):
                 seq=audit.intent(key,phase)
                 try:
                     await target.delete(key)
-                    audit.finish(seq,'deleted',evidence='source-absent')
+                    if track_ownership:
+                        audit.set_owned(scope,key,False)
+                    audit.finish(seq,'deleted',evidence='source-type-changed' if ttl == -3 else 'source-absent')
                 except RedisError as exc:
                     audit.finish(seq,'unknown',error_type=type(exc).__name__);raise
             return
-        if not options.get('no-ttl') and ttl>=0:
-            ttl-=int((time.monotonic()-started)*1000)
-            if ttl<=0:return
-        else:ttl=0
-        await writer.write(key,payload,ttl=ttl,phase=phase)
+        expires_at = started + ttl/1000 if ttl >= 0 and not options.get('no-ttl') else None
+        outcome = await writer.write(key,payload,expires_at=expires_at,phase=phase)
+        if track_ownership and outcome in {'created','updated'}:
+            audit.set_owned(scope,key,True)
     async def listen(ps):
         async for event in ps.listen():
             if event['type']=='pmessage':

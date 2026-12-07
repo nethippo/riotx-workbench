@@ -17,6 +17,32 @@ def fetch(url):
         return response.read()
 
 
+def workbench_release_files(root, old, new):
+    """Prepare matching Workbench package versions and distribution references."""
+    changes = {}
+    for name in ("package.json", "package-lock.json"):
+        path = root / "ui" / name
+        package = json.loads(path.read_text())
+        package["version"] = new
+        if name == "package-lock.json":
+            package["packages"][""]["version"] = new
+        changes[path] = json.dumps(package, indent=2, ensure_ascii=False) + "\n"
+
+    for name in (
+        "compose.yaml", "compose.load.yaml", "deploy/docker/compose.yaml", "deploy/docker/.env.example",
+        "README.md", "README-ko.md", "docs/DEPLOY_DOCKER_KO.md", "docs/TECHNICAL_NOTES_KO.md",
+    ):
+        path = root / name
+        text = path.read_text().replace(f"riotx-workbench:{old}", f"riotx-workbench:{new}")
+        changes[path] = text.replace(f"# RIOTX Workbench {old}\n", f"# RIOTX Workbench {new}\n")
+    return changes
+
+
+def aligned_workbench_version(workbench_version, riotx_version):
+    _, minor, patch = workbench_version.split(".")
+    return f"{riotx_version.split('.')[0]}.{minor}.{patch}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Download and verify official ZIP, then update build pins; does not restart containers")
@@ -53,9 +79,14 @@ def main():
         text = re.sub(r"ARG RIOTX_VERSION=.*", f"ARG RIOTX_VERSION={version}", text)
         text = re.sub(r"ARG RIOTX_SHA256=.*", f"ARG RIOTX_SHA256={digest}", text)
         text = text.replace("COPY --from=riotx /opt/riotx-" + runtime["version"], "COPY --from=riotx /opt/riotx-" + version)
-        runtime.update(version=version, sha256=digest)
-        dockerfile.write_text(text)
-        (ROOT / "runtime.json").write_text(json.dumps(runtime, indent=2) + "\n")
+        old = runtime["workbench_version"]
+        new = aligned_workbench_version(old, version)
+        changes = workbench_release_files(ROOT, old, new) if old != new else {}
+        runtime.update(version=version, sha256=digest, workbench_version=new)
+        changes[dockerfile] = text
+        changes[ROOT / "runtime.json"] = json.dumps(runtime, indent=2) + "\n"
+        for path, content in changes.items():
+            path.write_text(content)
         print("Build pins updated. Run tests and docker compose up -d --build. Minimum supported stays at the tested baseline.")
 
 

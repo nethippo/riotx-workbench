@@ -2,7 +2,7 @@ name: riotx-workbench
 services:
   workbench:
     build: .
-    image: riotx-workbench:1.0.0
+    image: riotx-workbench:2.1.0
     ports:
       - "${WORKBENCH_BIND:-127.0.0.1}:${WORKBENCH_PORT:-8088}:8088"
     volumes:

@@ -14,19 +14,26 @@ async (page) => {
       viewport:[innerWidth,innerHeight],pageWidth:document.documentElement.scrollWidth,
       panel:document.querySelector('.drawer-panel').getBoundingClientRect().toJSON(),
       contentHeight:document.querySelector('.drawer-content').clientHeight,
-      rail:document.querySelector('.drawer-rail').getBoundingClientRect().toJSON()
+      rail:document.querySelector('.drawer-rail').getBoundingClientRect().toJSON(),
+      history:document.querySelector('.history-trigger').getBoundingClientRect().toJSON(),
+      totals:document.querySelector('.pinned').getBoundingClientRect().toJSON()
     }));
     assert(layout.pageWidth<=width+1,`Page overflows horizontally: ${width}x${height}`);
     assert(layout.panel.x>=0&&layout.panel.right<=width&&layout.panel.bottom<=height&&layout.panel.top>=0,'Drawer outside viewport');
-    assert(layout.contentHeight>=100,'Drawer body inaccessible');
-    assert(layout.rail.bottom<=height-(width<=620?46:0),'Rail overlaps execution history');
+    assert(layout.contentHeight>=100,`Drawer body inaccessible at ${width}x${height}: ${layout.contentHeight}`);
+    assert(layout.rail.bottom<=height,'Rail is outside viewport');
+    assert(layout.panel.top>=layout.totals.bottom-1,'Panel covers the key totals');
+    if(width<=620)assert(layout.rail.x>=layout.history.right-1,'Monitor and history controls overlap');
     // Verify the bottom of a long page can be reached through normal scrolling.
     const end=await page.evaluate(()=>{window.scrollTo(0,document.documentElement.scrollHeight);return {top:scrollY,bottom:innerHeight+scrollY,height:document.documentElement.scrollHeight}});
     assert(end.bottom>=end.height-2,'Page bottom cannot be reached');
     await page.evaluate(()=>scrollTo(0,0));
     const dialogs=[];
-    for(const opener of ['.global-settings-trigger','.top-actions button:has-text("연결 관리")','.side-title button','deleted-items']){
-      if(opener==='deleted-items'){await page.locator('.global-settings-trigger').click();await page.locator('.deleted-items-trigger').click()}else await page.locator(opener).click();
+    for(const opener of ['.global-settings-trigger','.top-actions button:has-text("연결 관리"),.top-actions button:has-text("Connections")','.side-title button','.top-actions button:last-child','job-settings','deleted-items']){
+      if(['deleted-items','job-settings'].includes(opener)){
+        await page.locator('.global-settings-trigger').click();
+        await page.locator('.'+opener+'-trigger').click();
+      }else await page.locator(opener).click();
       const dialog=page.getByRole('dialog');
       const geometry=await dialog.evaluate(e=>{const b=e.querySelector('.modal-body');return {title:e.getAttribute('aria-label'),rect:e.getBoundingClientRect().toJSON(),bodyWidth:b.clientWidth,scrollWidth:b.scrollWidth,bodyHeight:b.clientHeight,bodyScroll:b.scrollHeight,locked:document.body.style.overflow==='hidden'}});
       assert(Math.abs(geometry.rect.width-width/2)<=1&&Math.abs(geometry.rect.height-height/2)<=1,'Dialog is not 50% of viewport');
