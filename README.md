@@ -1,10 +1,20 @@
-# RIOTX Workbench 2.1.0
+# RIOTX Workbench 2.2.1
 
 **English** | [한국어 (Korean)](README-ko.md)
 
 A web workbench for Redis migration, live replication, imports, and result comparison. Configure multiple jobs, inspect their actual execution logs, and monitor source and target activity. React, FastAPI, and RIOTX ship together in one Docker image.
 
 Workbench follows the major version of its bundled RIOTX runtime. Workbench minor and patch versions track Workbench releases independently.
+
+## Guided imports
+
+Choose **New job** and select File, DB, Redis or Stream import. Preview up to 20 records, map key and value fields, select a Redis target and validate the job. Saving does not write to Redis. Select **Run** to start.
+
+- CSV, JSON, JSON Lines and SQLite backups use uploaded files or a mounted input directory.
+- **JSON input scope** can store an entire document under one key, map selected fields or split an array of objects into individual keys. Field names such as `$schema` and `bom-ref` are preserved. Use `JSON.SET` for nested JSON or choose `SET` in whole-document mode to preserve the exact source bytes.
+- PostgreSQL and MySQL use read-only database accounts for a fresh batch query on every run. TLS verification is enabled by default.
+- A dedicated Compose worker loads single Redis RDB snapshots in isolation. Existing keys are skipped by default. Stream files support preserved or newly generated IDs.
+- Browser uploads are limited to 100 MiB. Mount a read-only input folder with `IMPORT_HOST_DIR` for larger files. See the [Korean import guide](docs/IMPORTS_KO.md) for supported formats, permissions and ECS settings.
 
 ## Screenshots
 
@@ -154,7 +164,7 @@ tests/              Backend unit tests and isolated integration tests
 docker compose build workbench
 docker run --rm --entrypoint python \
   -v "$PWD:/src:ro" -w /src -e DATA_DIR=/tmp/workbench-tests \
-  riotx-workbench:2.1.0 -m unittest discover -s tests -p 'test_*.py'
+  riotx-workbench:2.2.1 -m unittest discover -s tests -p 'test_*.py'
 ./scripts/deploy/validate.sh
 ```
 

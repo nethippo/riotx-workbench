@@ -6,3 +6,4 @@ cryptography==46.0.2
 prometheus-client==0.23.1
 python-multipart==0.0.20
 pymongo==4.15.3
+ijson==3.4.0.post0

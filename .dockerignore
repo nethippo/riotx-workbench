@@ -19,3 +19,5 @@ docs
 *.auto.tfvars.json
 backup
 *.tgz
+imports
+certs

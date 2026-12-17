@@ -1,0 +1,31 @@
+:where(.import-wizard,.import-block,.import-body){display:grid;gap:14px;min-width:0}
+.import-wizard ol{list-style:none;display:flex;margin:0;padding:0;gap:5px}
+.import-wizard li{flex:1;padding:8px 4px;color:var(--muted);font-size:12px;border-bottom:2px solid var(--border)}
+.import-wizard li[aria-current]{color:var(--source);border-color:currentColor;font-weight:600}
+.import-wizard .import-body{border:0;padding:0;margin:0;display:grid;gap:14px}
+.import-wizard .form-grid,.import-block .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));align-items:end}
+.import-wizard input[type=file],.import-wizard select{min-width:0;width:100%;max-width:100%}
+.import-wizard summary{font-size:13px;cursor:pointer;color:var(--source);margin-bottom:8px}
+.import-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:12px}
+.import-fields fieldset,.import-block{border:1px solid var(--border);border-radius:var(--control-radius);padding:12px;min-width:0}
+.import-fields fieldset{max-height:155px;overflow:auto}
+.import-wizard .checkbox,.import-block .checkbox{display:flex;align-items:center;gap:7px;overflow-wrap:anywhere}
+.import-wizard input[type=checkbox],.import-block input[type=checkbox]{width:16px;height:16px;flex:none}
+.import-wizard code,.import-sample>div{display:block;overflow:auto;max-height:150px;background:var(--subtle);border:1px solid var(--border);border-radius:var(--control-radius);padding:8px}
+.import-sample{min-width:0}
+.import-sample table{border-collapse:collapse;font-size:12px;width:100%}
+.import-sample :is(th,td){white-space:nowrap;padding:6px 10px;text-align:left;border-bottom:1px solid var(--border)}
+.import-sample th{position:sticky;top:0;background:var(--panel)}
+.import-wizard .modal-actions{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.import-progress{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;padding:12px 0;align-items:center;overflow-wrap:anywhere}
+.import-progress strong{color:var(--source)}
+.import-progress span{color:var(--muted)}
+.import-progress b{color:var(--text)}
+
+.import-wizard .json-scope{display:grid;gap:6px;min-width:0}
+.import-wizard .json-scope small{color:var(--muted)}
+.import-wizard .json-scope select{font-weight:600}
+.import-wizard .import-fields label{overflow-wrap:anywhere}
+.import-wizard code{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
+.import-wizard .import-body,.import-wizard{grid-template-columns:minmax(0,1fr)}
+.import-wizard .import-sample :is(th,td){max-width:28ch;overflow:hidden;text-overflow:ellipsis}

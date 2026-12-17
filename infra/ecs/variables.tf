@@ -119,3 +119,22 @@ variable "log_retention_days" {
   type    = number
   default = 30
 }
+
+variable "rdb_worker_image" {
+  description = "Optional digest-pinned image built with --target rdb-worker."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.rdb_worker_image == "" || can(regex("@sha256:[0-9a-f]{64}$", var.rdb_worker_image))
+    error_message = "Use an immutable image digest for the RDB worker."
+  }
+}
+
+variable "rdb_worker_memory" {
+  type    = number
+  default = 1024
+  validation {
+    condition     = var.rdb_worker_memory >= 256 && floor(var.rdb_worker_memory) == var.rdb_worker_memory
+    error_message = "Reserve at least 256 MiB for RDB inspection."
+  }
+}

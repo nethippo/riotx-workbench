@@ -29,6 +29,8 @@ export function message(value){
   if(typeof value!=='string')return value;
   const table=language==='en'?catalog:reverse;
   if(Object.hasOwn(table,value))return table[value];
+  const detail=value.indexOf(' · ');
+  if(detail>0&&Object.hasOwn(table,value.slice(0,detail)))return table[value.slice(0,detail)]+value.slice(detail);
   const newline=value.indexOf('\n');
   if(newline>=0)return message(value.slice(0,newline))+value.slice(newline);
   for(const key of ['RIOTX 프로세스 시작:', '지원하지 않거나 관리되는 옵션:']){

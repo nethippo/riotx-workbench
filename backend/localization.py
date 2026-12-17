@@ -20,6 +20,9 @@ def translate(value, lang):
     table=CATALOG if lang=='en' else {en:ko for ko,en in CATALOG.items()}
     if value in table:
         return table[value]
+    label, separator, detail = value.partition(' · ')
+    if separator and label in table:
+        return table[label] + separator + detail
     if value.startswith('Value error, '):
         return 'Value error, ' + translate(value[len('Value error, '):], lang)
     prefix = '지원하지 않거나 관리되는 옵션:'

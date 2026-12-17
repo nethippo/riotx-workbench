@@ -29,7 +29,7 @@ Workbench는 Docker 내부 주소를 계속 사용하며, 키 수와 활동 관�
 이 소스 폴더에서 `docker compose up -d --no-build`로 실행할 수 있습니다.
 AMD64 서버에서는 제공한 Dockerfile로 다시 빌드하세요.
 
-- 이미지: `riotx-workbench:2.1.0`
+- 이미지: `riotx-workbench:2.2.1`
 - 포함 RIOTX: **2.0.0** / 최소 지원 기준: **1.15.1**
 - 공식 배포 원본: https://github.com/redis/riotx-dist
 - ZIP SHA-256: `e30729e7e688f21ac8508ac93154456260ee01d82113eb5261a11622f8ff0407`
@@ -59,8 +59,8 @@ UI는 2초 API 조회로 갱신합니다. 실행별 SSE도 제공하며 API 문�
 
 전용 옵션 폼은 복제의 모드/키 패턴/배치/스레드/struct와 파일 입력을 제공합니다.
 나머지 명령은 유형 선택과 실제 CLI 도움말에 근거한 고급 옵션 JSON을 사용합니다.
-DB/Stream/Elasticsearch/Snowflake 등은 연결된 외부 시스템이 없어 실제 전송은 미검증입니다.
-JDBC 등의 비밀 옵션을 일반 JSON에 저장하는 것은 차단하며 별도 인증 어댑터는 후속 확장 항목입니다.
+Workbench 2.2의 DB·Stream 검증 범위는 [가져오기 가이드](IMPORTS_KO.md)를 참조하세요. Elasticsearch와 Snowflake의 실연결은 별도 검증 대상입니다.
+PostgreSQL·MySQL 인증 정보는 암호화 프로필에서 실행 프로세스에 전달합니다.
 Memcached는 도움말 탐지만 제공하고 UI 실행 유형에는 노출하지 않습니다.
 완전한 시각적 필드 매핑·격리 샘플 변환 미리보기는 이번 버전에 포함하지 않습니다.
 
@@ -121,7 +121,7 @@ docker run --rm --entrypoint python \
   -v "$PWD/tests:/app/tests:ro" \
   -v "$PWD/scripts:/app/scripts:ro" \
   -v "$PWD/deploy/docker/.env.example:/app/deploy/docker/.env.example:ro" \
-  riotx-workbench:2.1.0 -m unittest discover -s tests -p 'test_*.py' -v
+  riotx-workbench:2.2.1 -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 아래 통합 테스트는 데모 데이터와 알림 설정을 변경하고 기존 데모 실행을 취소합니다. 사용 중인 배포가 아닌 별도의 테스트 환경에서만 실행하세요.
@@ -221,7 +221,7 @@ docker logs --tail 20 riotx-workbench-ttl-generator-1
 docker exec riotx-workbench-ttl-generator-1 cat /data/ttl-load-status.json
 ```
 
-설정은 overlay의 `LOAD_KEYS`, `LOAD_BURST_SECONDS`, `LOAD_PAUSE_SECONDS`, `LOAD_TTL_SECONDS`, `LOAD_BATCH_SIZE`, `LOAD_PREFIX`로 변경합니다. Docker 이미지는 기존 `riotx-workbench:2.1.0`을 재사용하며 생성 스크립트는 읽기 전용으로 마운트합니다.
+설정은 overlay의 `LOAD_KEYS`, `LOAD_BURST_SECONDS`, `LOAD_PAUSE_SECONDS`, `LOAD_TTL_SECONDS`, `LOAD_BATCH_SIZE`, `LOAD_PREFIX`로 변경합니다. Docker 이미지는 기존 `riotx-workbench:2.2.1`을 재사용하며 생성 스크립트는 읽기 전용으로 마운트합니다.
 
 실제 실행 검증: 첫 주기 10,000건/5.0026초, 두 번째 주기 10,000건/5.0032초, 주기 사이 대기 약 60초. 다음 주기에서 첫 주기의 키가 만료됨을 확인했습니다. `../riotx-load-first-burst.json`, `../riotx-load-repeat.json` 참조.
 

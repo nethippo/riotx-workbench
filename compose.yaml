@@ -2,12 +2,18 @@ name: riotx-workbench
 services:
   workbench:
     build: .
-    image: riotx-workbench:2.1.0
+    image: riotx-workbench:2.2.1
     ports:
       - "${WORKBENCH_BIND:-127.0.0.1}:${WORKBENCH_PORT:-8088}:8088"
     volumes:
+      - rdb-exchange:/exchange
+      - ${IMPORT_HOST_DIR:-./imports}:/imports:ro
+      - ${IMPORT_CERT_DIR:-./certs}:/certs:ro
       - workbench-data:/data
     environment:
+      RDB_EXCHANGE: /exchange
+      IMPORT_DIR: /imports
+      IMPORT_VOLUME_MIB: ${IMPORT_VOLUME_MIB:-4096}
       DEMO_ENABLED: "true"
       DEMO_SOURCE: "${DEMO_SOURCE:-redis://source:6379/0}"
       DEMO_TARGET: "${DEMO_TARGET:-redis://target:6379/0}"
@@ -47,7 +53,20 @@ services:
       timeout: 2s
       retries: 10
     restart: unless-stopped
+  rdb-worker:
+    build:
+      context: .
+      target: rdb-worker
+    network_mode: none
+    volumes:
+      - rdb-exchange:/exchange
+    restart: unless-stopped
+    mem_limit: 1g
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
 volumes:
+  rdb-exchange:
   workbench-data:
   demo-source:
   demo-target:

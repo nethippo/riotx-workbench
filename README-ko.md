@@ -1,10 +1,16 @@
-# RIOTX Workbench 2.1.0
+# RIOTX Workbench 2.2.1
 
 [English](README.md) | **한국어**
 
 Redis 데이터 이전·실시간 복제·파일 import·결과 비교를 웹에서 실행하고 모니터링하는 English·Korean UI를 지원하는 워크벤치입니다. React UI, FastAPI, RIOTX를 하나의 Docker 이미지로 제공합니다.
 
 Workbench의 메이저 번호는 내장 RIOTX의 메이저 번호를 따릅니다. 마이너·패치 번호는 Workbench의 자체 릴리스 순서를 따릅니다.
+
+## 2.2 가져오기
+
+**새 작업 → 작업 유형**에서 파일·DB·Redis·Stream 가져오기를 선택합니다. CSV, JSON, JSONL, SQLite, PostgreSQL, MySQL, RDB와 Stream 파일을 지원합니다. 최대 20행을 미리 보고 Redis 키와 값을 매핑한 뒤 실행합니다. [가져오기 상세 가이드](docs/IMPORTS_KO.md)에 파일 예시와 연결 설정, 중복 처리, Docker·ECS 배포 방법을 정리했습니다.
+
+JSON 파일은 **미리보기 및 매핑 → JSON 가져오기 범위**에서 문서 전체, 선택한 필드 또는 객체 배열을 선택합니다. `$schema`와 `bom-ref` 같은 이름을 그대로 사용합니다. 중첩 구조는 `JSON.SET`으로 저장하고, 원본 바이트를 유지하려면 **문서 전체 · 키 1개**와 `SET`을 선택하세요.
 
 ## UI 주요 화면
 
@@ -156,7 +162,7 @@ Python 3.12, JRE 21, SQLite WAL, React 19, Vite 6을 사용합니다. 소개에 
 docker compose build workbench
 docker run --rm --entrypoint python \
   -v "$PWD:/src:ro" -w /src -e DATA_DIR=/tmp/workbench-tests \
-  riotx-workbench:2.1.0 -m unittest discover -s tests -p 'test_*.py'
+  riotx-workbench:2.2.1 -m unittest discover -s tests -p 'test_*.py'
 ./scripts/deploy/validate.sh
 ```
 

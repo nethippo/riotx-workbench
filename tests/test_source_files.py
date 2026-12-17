@@ -124,10 +124,10 @@ class FileSourceTests(unittest.IsolatedAsyncioTestCase):
             self.path.write_text(text);self.assertEqual(count_records(self.path,options,'input')[0],total)
 
     async def test_copy_aborted_if_source_changes_during_read(self):
-        original=__import__('shutil').copyfile
-        def changed(source,target):
+        original=__import__('shutil').copyfileobj
+        def changed(source,target,*args):
             original(source,target);self.path.write_text('changed')
-        with patch('backend.source_files.shutil.copyfile',side_effect=changed):
+        with patch('backend.source_files.shutil.copyfileobj',side_effect=changed):
             with self.assertRaises(ValueError):inspect_file(self.path,metadata(self.path),self.job['options'],'orders.csv')
         self.assertEqual(list((self.path.parent/'versions').iterdir()),[])
 

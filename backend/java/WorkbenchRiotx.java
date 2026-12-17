@@ -8,12 +8,13 @@ import java.util.Map;
  * a file, help output, or a second command implementation. */
 public final class WorkbenchRiotx extends Riotx {
     private static final Map<String, String> CREDENTIALS = Map.of(
+        "--jdbc-user", "RIOT_JDBC_USER", "--jdbc-pass", "RIOT_JDBC_PASS",
         "--source-user", "RIOT_SOURCE_USER", "--source-pass", "RIOT_SOURCE_PASS",
         "--target-user", "RIOT_TARGET_USER", "--target-pass", "RIOT_TARGET_PASS");
     @Override
     protected CommandLine commandLine() {
         CommandLine root = super.commandLine();
-        for (String name : new String[]{"sync", "pubsub"}) {
+        for (String name : new String[]{"sync", "pubsub", "db-import"}) {
             CommandLine sub = root.getSubcommands().get(name);
             if (sub == null) continue;
             CommandLine.IDefaultValueProvider prior = sub.getDefaultValueProvider();

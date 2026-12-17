@@ -64,7 +64,7 @@ run "single_writer_persistent_https_deployment" {
     error_message = "ALB must only expose HTTPS."
   }
   assert {
-    condition     = aws_ecs_task_definition.app.network_mode == "host" && one(aws_ecs_task_definition.app.volume).host_path == "/var/lib/riotx-data"
+    condition     = aws_ecs_task_definition.app.network_mode == "host" && one([for v in aws_ecs_task_definition.app.volume : v if v.name == "workbench-data"]).host_path == "/var/lib/riotx-data"
     error_message = "SQLite WAL must use the local EBS-backed host directory."
   }
   assert {
@@ -122,4 +122,15 @@ run "reject_non_nvme_host" {
     values = { supported_architectures = ["x86_64"], memory_size = 8192, default_vcpus = 2, ebs_nvme_support = "unsupported" }
   }
   expect_failures = [aws_instance.node]
+}
+
+run "optional_snapshot_worker" {
+  command = plan
+  variables {
+    rdb_worker_image = "example.com/rdb@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+  assert {
+    condition     = length(jsondecode(aws_ecs_task_definition.app.container_definitions)) == 2 && one(jsondecode(aws_ecs_task_definition.app.container_definitions)[1].mountPoints).sourceVolume == "rdb-exchange"
+    error_message = "Only the exchange socket and snapshot volume may be shared with the RDB worker."
+  }
 }

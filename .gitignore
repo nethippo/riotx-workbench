@@ -28,3 +28,7 @@ secret.key
 crash.log
 backup/
 *.tgz
+/imports/
+/certs/
+/deploy/docker/imports/
+/deploy/docker/certs/

@@ -154,7 +154,7 @@ resource "aws_instance" "node" {
       error_message = "Use a Nitro instance with NVMe EBS support for serial-based persistent disk mounting."
     }
     precondition {
-      condition     = data.aws_ec2_instance_type.node.memory_size >= var.task_memory + 1024 && data.aws_ec2_instance_type.node.default_vcpus * 1024 >= var.task_cpu
+      condition     = data.aws_ec2_instance_type.node.memory_size >= var.task_memory + local.rdb_memory + 1024 && data.aws_ec2_instance_type.node.default_vcpus * 1024 >= var.task_cpu
       error_message = "Reserve at least 1 GiB host memory in addition to task memory; CPU must fit the instance."
     }
   }
@@ -186,12 +186,17 @@ resource "aws_iam_role" "task" {
   name_prefix        = "${var.name}-task-"
   assume_role_policy = local.trust
 }
+locals {
+  enable_rdb = var.rdb_worker_image != ""
+  rdb_memory = local.enable_rdb ? var.rdb_worker_memory : 0
+}
+
 resource "aws_ecs_task_definition" "app" {
   family                   = var.name
   network_mode             = "host"
   requires_compatibilities = ["EC2"]
   cpu                      = tostring(var.task_cpu)
-  memory                   = tostring(var.task_memory)
+  memory                   = tostring(var.task_memory + local.rdb_memory)
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.task.arn
   runtime_platform {
@@ -202,13 +207,37 @@ resource "aws_ecs_task_definition" "app" {
     name      = "workbench-data"
     host_path = "/var/lib/riotx-data"
   }
-  container_definitions = jsonencode([{
-    name            = "workbench", image = var.container_image, essential = true,
-    user            = "10001:10001", cpu = var.task_cpu, memory = var.task_memory, stopTimeout = 120,
-    portMappings    = [{ containerPort = 8088, hostPort = 8088, protocol = "tcp" }],
-    mountPoints     = [{ sourceVolume = "workbench-data", containerPath = "/data", readOnly = false }],
+  volume {
+    name      = "import-files"
+    host_path = "/var/lib/riotx-data/imports"
+  }
+  volume {
+    name      = "import-certs"
+    host_path = "/var/lib/riotx-data/certs"
+  }
+  dynamic "volume" {
+    for_each = local.enable_rdb ? [1] : []
+    content {
+      name = "rdb-exchange"
+      docker_volume_configuration {
+        scope  = "task"
+        driver = "local"
+      }
+    }
+  }
+  container_definitions = jsonencode(concat([{
+    name         = "workbench", image = var.container_image, essential = true,
+    user         = "10001:10001", cpu = var.task_cpu - (local.enable_rdb ? 64 : 0), memory = var.task_memory, stopTimeout = 120,
+    portMappings = [{ containerPort = 8088, hostPort = 8088, protocol = "tcp" }],
+    mountPoints = concat([
+      { sourceVolume = "workbench-data", containerPath = "/data", readOnly = false },
+      { sourceVolume = "import-files", containerPath = "/imports", readOnly = true },
+      { sourceVolume = "import-certs", containerPath = "/certs", readOnly = true }
+    ], local.enable_rdb ? [{ sourceVolume = "rdb-exchange", containerPath = "/exchange", readOnly = false }] : []),
     linuxParameters = { initProcessEnabled = true },
     environment = [
+      { name = "IMPORT_DIR", value = "/imports" },
+      { name = "RDB_EXCHANGE", value = local.enable_rdb ? "/exchange" : "" },
       { name = "DATA_DIR", value = "/data" },
       { name = "DEMO_ENABLED", value = "false" },
       { name = "MAX_CONCURRENT_RUNS", value = tostring(var.max_concurrent_runs) }
@@ -221,7 +250,13 @@ resource "aws_ecs_task_definition" "app" {
     logConfiguration = { logDriver = "awslogs", options = {
       "awslogs-group" = aws_cloudwatch_log_group.app.name, "awslogs-region" = var.region, "awslogs-stream-prefix" = "workbench"
     } }
-  }])
+    }], local.enable_rdb ? [{
+    name                   = "rdb-worker", image = var.rdb_worker_image, essential = false,
+    user                   = "10001:10001", cpu = 64, memory = local.rdb_memory,
+    readonlyRootFilesystem = true,
+    linuxParameters        = { initProcessEnabled = true, capabilities = { drop = ["ALL"] } },
+    mountPoints            = [{ sourceVolume = "rdb-exchange", containerPath = "/exchange", readOnly = false }]
+  }] : []))
 }
 resource "aws_ecs_service" "app" {
   name                               = var.name

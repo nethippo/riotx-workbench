@@ -35,7 +35,7 @@ from .deletion import deletion_targets, active_deletion_runs
 from .source_files import metadata, fingerprint, parser_key, inspect_file
 from .audit import Audit, SCHEMA as AUDIT_SCHEMA
 from . import runtime_adapters as adapters
-from . import comparison_results, target_keys
+from . import comparison_results, target_keys, import_sources as sources, import_runner as imports, json_import
 from .ingest import replicate as managed_replicate, client as binary_client
 from .mongo_source import import_mongo, mongo_client, validate_filter, manifest_signature
 
@@ -162,7 +162,7 @@ class Profile(BaseModel):
     cluster: bool = False
     observe: bool = True
     mask_keys: bool = True
-    product: Literal['redis','enterprise','mongodb','databricks','snowflake'] = 'redis'
+    product: Literal['redis','enterprise','mongodb','databricks','snowflake','postgresql','mysql'] = 'redis'
     connector: dict = Field(default_factory=dict)
     connection_mode: Literal['legacy','proxy','cluster'] = 'legacy'
     bloom_enabled: bool | None = None
@@ -179,6 +179,12 @@ class Profile(BaseModel):
     @model_validator(mode='after')
     def valid_connection(self):
         p=urlparse(self.url)
+        if self.product in sources.JDBC:
+            sources.jdbc_url(self.model_dump())
+            self.cluster=False
+            self.observe=False
+            self.bloom_enabled=False
+            return self
         if self.product in adapters.CLOUD:
             adapters.validate_profile(self.product,self.url,self.connector)
             self.cluster=False;self.observe=False;self.bloom_enabled=False
@@ -218,6 +224,8 @@ class Job(BaseModel):
     redis_command: str = ""
     key_template: str = ""
     file_id: str = ""
+    source_mode: str = ""
+    import_config: sources.Config | None = None
     check_target_keys: bool = False
     watch_file: bool = True
     duplicate_policy: Literal['off','skip','observe'] = 'off'
@@ -274,6 +282,7 @@ def notification_status(flags):
 
 
 async def probe(p):
+    if p.get('product') in sources.JDBC: return
     if p.get('product') in adapters.CLOUD:
         telemetry[p['id']]={'id':p['id'],'complete':False,'keys':None,'notifications':'not-applicable','subscriber':'off','validation':'not-verified','scope':'External CDC connector; source counts unavailable','sampled_at':now()}
         return telemetry[p['id']]
@@ -370,8 +379,24 @@ def get_watch(job):
     return next((w for w in objects("file-watch") if w["id"] == job["id"]), {"id": job["id"]})
 
 
+def uses_file(job):
+    return job["kind"]=="file-import" or job.get('source_mode') in sources.FILES
+
+
+def input_path(file):
+    if file.get('library'):
+        if not os.getenv('IMPORT_DIR') or Path(file['name']).name!=file['name']:
+            raise HTTPException(409,'No registered files')
+        return Path(os.environ['IMPORT_DIR']) / file['name']
+    return DATA/'files'/file['id']
+
+
+def file_limit(file):
+    return int(os.getenv("IMPORT_VOLUME_MIB","4096"))*1024**2 if file.get("library") else 100*1024**2
+
+
 def file_status(job):
-    if job["kind"] != "file-import":
+    if not uses_file(job):
         return None
     w = get_watch(job)
     if w.get("file_id") != job.get("file_id"):
@@ -389,10 +414,19 @@ async def inspect_job_file(job, force=False):
     w = get_watch(job)
     try:
         f = get("file", job.get("file_id", ""))
-        path = DATA / "files" / f["id"]
-        info = metadata(path)
+        path=input_path(f)
+        info=metadata(path,file_limit(f))
+        mode=job.get('source_mode')
+        options={'type':'guided','configuration':job['import_config'],'mode':mode} if mode else job.get("options", {})
+        if mode and w.get('file_id') and w['file_id']!=f['id']:
+            w={'id':job['id']}
         token = fingerprint(f["id"], info)
         previous = w.get("inspection", {})
+        if mode and not force and w.get('invalid_input')==[token,parser_key(options)]:
+            w['checked_at']=now()
+            put('file-watch',w)
+            return w
+        w.pop('invalid_input',None)
         w.update(checked_at=now(), metadata=info, fingerprint=token, file_id=f["id"], name=f["name"], error=None)
         if w.get("candidate") != token and not force:
             w.update(candidate=token, stable=False)
@@ -400,11 +434,22 @@ async def inspect_job_file(job, force=False):
             w["inspection"] = {}
             put("file-watch", w)
             return w
-        if previous.get("fingerprint") != token or previous.get("parser_key") != parser_key(job.get("options", {})):
-            result = await asyncio.to_thread(inspect_file, path, info, job.get("options", {}), f["name"])
-            if metadata(path) != info:
+        if previous.get("fingerprint") != token or previous.get("parser_key") != parser_key(options):
+            result = await asyncio.to_thread(inspect_file, path, info, options, f["name"], DATA/'files',file_limit(f))
+            if mode:
+                snapshot=DATA/'files'/result['snapshot_file']
+                try:
+                    stats=await imports.preview(mode,sources.Config(**job['import_config']),snapshot,inspect=True)
+                    result.update(records=stats.get('records'),count_note=None)
+                except Exception as exc:
+                    snapshot.unlink(missing_ok=True)
+                    w['invalid_input']=[token,parser_key(options)]
+                    if isinstance(exc,ValueError): raise
+                    raise ValueError(imports.INVALID) from exc
+            if metadata(path,file_limit(f)) != info:
+                (DATA/'files'/result['snapshot_file']).unlink(missing_ok=True)
                 raise ValueError("파일 변경 중: 다음 조회에서 다시 확인합니다")
-            previous = result | {"fingerprint": token, "metadata": info, "parser_key": parser_key(job.get("options", {}))}
+            previous = result | {"fingerprint": token, "metadata": info, "parser_key": parser_key(options)}
         w.update(inspection=previous, candidate=token, stable=True)
         if "attempted" not in w:
             # Upgrade baseline: never replay an old import merely because the server restarted.
@@ -420,9 +465,13 @@ async def inspect_job_file(job, force=False):
 
 async def check_files_once():
     for job in objects("job"):
-        if job["kind"] != "file-import":
+        if not uses_file(job):
             continue
-        await refresh_file(job)
+        try:
+            await refresh_file(job)
+        except Exception:
+            put("file-watch",get_watch(job)|{"stable":False,"error":imports.INVALID})
+            continue
         w = get_watch(job)
         if not w.get("stable") or w.get("error") or not w.get("armed") or not job.get("watch_file", True) or w.get("attempted") == w.get("fingerprint"):
             continue
@@ -457,7 +506,7 @@ async def poll():
                 continue
             # A profile may have been edited while probing Redis.
             p = secret_profile(ident)
-            if p.get('product') in {'mongodb',*adapters.CLOUD}:continue
+            if p.get('product') in {'mongodb',*adapters.CLOUD,*sources.JDBC}:continue
             if p["observe"] and (ident not in subscriber_tasks or subscriber_tasks[ident].done()):
                 subscriber_tasks[ident] = asyncio.create_task(observe(p))
             elif not p["observe"]:
@@ -486,6 +535,14 @@ def build_command(job, run_id):
     kind = job["kind"]
     try:adapters.validate_job(job)
     except ValueError as exc:raise HTTPException(422,str(exc))
+    if job.get('source_mode'):
+        if not job.get('import_config'): raise HTTPException(422,'Missing import configuration.')
+        cfg=sources.Config(**job['import_config'])
+        try:
+            imports.validate(job,cfg,secret_profile(job['target_id']),secret_profile(job['source_id']) if job.get('source_id') else None)
+            if uses_file(job): get('file',job['file_id'])
+        except ValueError as e: raise HTTPException(422,str(e))
+        return ['workbench',kind,job['source_mode']],{}
     if is_managed(job):
         validate_managed(job)
         return ['workbench-managed',kind],os.environ.copy()
@@ -598,6 +655,11 @@ async def preflight(job):
     if job.get("comparison_disabled"):
         raise HTTPException(422, "상위 복제 설정에서 비교가 비활성화되어 있습니다. 비교 방식을 QUICK 또는 FULL로 변경하세요")
     build_command(job, "validate")
+    if job.get('source_mode'):
+        try:
+            await imports.target_check(secret_profile(job['target_id']),job['source_mode'],sources.Config(**job['import_config']))
+        except ValueError as e: raise HTTPException(422,str(e))
+        return
     if job['kind'] in adapters.CDC:
         check_cdc_checkpoint(job)
     if is_managed(job):
@@ -701,6 +763,9 @@ async def execute_run(run):
             verify_run_endpoints(run['snapshot'])
             if run.get('resume_endpoints') and run['resume_endpoints'] != endpoint_signature(run['snapshot']):
                 raise HTTPException(409,'Resume settings or connection changed')
+            if run['snapshot'].get('source_mode'):
+                await execute_import(run)
+                return
             if is_managed(run['snapshot']):
                 await execute_managed(run)
                 return
@@ -864,6 +929,8 @@ async def localized_validation_error(request, exc):
     lang = language(request.headers.get("accept-language"))
     # Keep validation inputs and field paths unchanged; only translate owned messages.
     for error in body.get("detail", []):
+        if isinstance(error.get('input'),(dict,list)) or 'password' in error.get('loc',[]):
+            error.pop('input',None)
         error["msg"] = translate(error["msg"], lang)
         if isinstance(error.get("ctx", {}).get("error"), str):
             error["ctx"]["error"] = translate(error["ctx"]["error"], lang)
@@ -917,7 +984,7 @@ def is_managed(job):
 
 def validate_managed(job):
     source=secret_profile(job.get('source_id',''));target=secret_profile(job.get('target_id',''))
-    if target.get('product')=='mongodb':raise HTTPException(422,'The target must be Redis')
+    if target.get('product','redis') not in adapters.REDIS:raise HTTPException(422,'The target must be Redis')
     if target.get('deployment')=='active-active':raise HTTPException(422,'Managed writes do not support Active-Active targets')
     if source['id']==target['id'] or source['url']==target['url']:raise HTTPException(422,'Source and target must be different')
     if job['kind']=='mongo-import':
@@ -938,7 +1005,7 @@ def validate_managed(job):
         if not isinstance(prefix,str) or len(prefix)>200 or prefix.startswith('wb:dedup:'):raise HTTPException(422,'Invalid key prefix')
         if job.get('options') or job.get('arguments'):raise HTTPException(422,'MongoDB settings belong in the MongoDB form')
     else:
-        if source.get('product')=='mongodb':raise HTTPException(422,'Redis replication requires a Redis source')
+        if source.get('product','redis') not in adapters.REDIS:raise HTTPException(422,'Redis replication requires a Redis source')
         opts=job.get('options',{});mode=str(opts.get('mode','SCAN')).upper()
         if mode not in {'SCAN','LIVE','LIVEONLY'}:raise HTTPException(422,'Invalid managed replication mode')
         if mode!='SCAN' and job.get('duplicate_policy')=='skip':raise HTTPException(422,'LIVE replication must update existing keys; use observe policy')
@@ -1109,8 +1176,131 @@ async def updates():
     return await check_release()
 
 
+
+async def checked_catalog(p,cfg,action):
+    if p.get('product') not in sources.JDBC:
+        raise HTTPException(422,'Select a valid source connection.')
+    try:
+        cfg.validate_mapping('jdbc',False)
+        return await sources.catalog(p,cfg,action)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+
+
+@app.post('/api/profiles/test')
+async def test_profile(body:Profile,ident:str=''):
+    p=body.model_dump()
+    if ident and body.password is None:
+        old=secret_profile(ident)
+        if (old['url'],old['product'])!=(p['url'],p['product']):
+            raise HTTPException(422,'Re-enter the password for a changed endpoint.')
+        p['password']=old.get('password')
+    return await checked_catalog(p,sources.Config(),'test')
+
+
+@app.get('/api/profiles/{ident}/catalog')
+async def profile_catalog(ident:str,namespace:str='',table:str=''):
+    return await checked_catalog(secret_profile(ident),sources.Config(namespace=namespace,table=table),'catalog')
+
+
+@app.get('/api/imports/library')
+async def import_library():
+    root=os.getenv('IMPORT_DIR')
+    if not root or not Path(root).is_dir(): return []
+    return sorted(p.name for p in Path(root).iterdir() if not p.name.startswith('.') and not p.is_symlink() and p.is_file())
+
+
+@app.post('/api/imports/library')
+async def register_input(body:dict):
+    name=body.get('name')
+    if not isinstance(name,str) or name not in await import_library(): raise HTTPException(404,'Item not found')
+    for item in objects('file'):
+        if item.get('library') and item['name']==name: return item
+    f={'id':uid(),'library':True,'name':name,'created_at':now(),'updated_at':now()}
+    try: info=metadata(input_path(f),file_limit(f))
+    except (OSError,ValueError): raise HTTPException(422,imports.INVALID)
+    return put('file',f|{'size':info['size']})
+
+
+@app.post('/api/imports/preview')
+async def preview_import(body:Job,validate:bool=False):
+    mode=body.source_mode
+    cfg=body.import_config
+    if mode not in sources.MODES or not cfg: raise HTTPException(422,'Missing import configuration.')
+    path=profile=target=None
+    if mode in sources.FILES:
+        f=get('file',body.file_id)
+        path=input_path(f)
+    else:
+        profile=secret_profile(body.source_id)
+        if profile.get('product','redis') not in (sources.JDBC if mode=='jdbc' else adapters.REDIS):
+            raise HTTPException(422,'Select a valid source connection.')
+    if body.target_id: target=secret_profile(body.target_id)
+    try:
+        if validate:
+            if not target: raise ValueError('The target must be Redis')
+            imports.validate(body.model_dump(),cfg,target,profile)
+            await imports.target_check(target,mode,cfg)
+        if mode=='redis_stream' and not cfg.stream: raise ValueError('Enter the stream key.')
+        if path: before=metadata(path,file_limit(f))
+        result=await imports.preview(mode,cfg,path,profile,not target or target.get('mask_keys',True),validate=validate)
+        if path:
+            if metadata(path,file_limit(f))!=before: raise HTTPException(409,'Input changed. Preview again.')
+            result['version']=fingerprint(f['id'],before)
+        # Samples are transient, never included in a saved job or logs.
+        rows=result.pop('rows',[])
+        result['rows']=[]
+        for sample in rows[:20]:
+            if len(json.dumps(sample,ensure_ascii=False))>8192:
+                result['truncated']=True
+                if mode not in ('json','jsonl'): continue
+                sample=json_import.compact_sample(sample)
+                if len(json.dumps(sample,ensure_ascii=False))>8192: continue
+            result['rows'].append(sample)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+    except imports.FORMAT_ERRORS as exc: raise HTTPException(422,imports.INVALID) from exc
+    except ValueError as exc: raise HTTPException(422,str(exc))
+    except redis.RedisError: raise HTTPException(422,'Source or target connection is unavailable')
+
+
+async def execute_import(run):
+    ident=run['id']
+    job=run['snapshot']
+    mode=job['source_mode']
+    start=time.monotonic()
+    summary={'phase':'validate','records':job.get('file_source',{}).get('records')}
+    literal=json_import.literal_writer(mode,sources.Config(**job['import_config']))
+    engine='workbench-json' if literal else {'rdb':'workbench-managed','stream_file':'stream-replay'}.get(mode,'riotx')
+    put('run',run|{'status':'RUNNING','engine':engine,
+                   'import_status':summary})
+    def log(msg): add_log(ident,msg)
+    def status(**values):
+        if values.get('phase') and summary['phase']!=values['phase']:
+            log('Import · '+values['phase'])
+        summary.update(values)
+        if 'processed' in summary:
+            summary['rate']=round(summary['processed']/max(.01,time.monotonic()-start),1)
+        put('run',get('run',ident)|{'import_status':summary})
+    audit=audit_for(ident) if mode=='rdb' else None
+    try:
+        await imports.run(job,secret_profile(job['source_id']) if job.get('source_id') else None,
+                          secret_profile(job['target_id']),DATA/'files',audit,status,log)
+    except BaseException as exc:
+        if audit: audit.recover_pending()
+        status(phase='interrupted',partial=True)
+        if isinstance(exc,asyncio.CancelledError): raise
+        detail=str(exc) if isinstance(exc,ValueError) and not isinstance(exc,imports.FORMAT_ERRORS) else imports.INVALID
+        add_log(ident,detail,'ERROR')
+        put('run',get('run',ident)|{'status':'FAILED','ended_at':now()})
+        return
+    status(phase='complete')
+    put('run',get('run',ident)|{'status':'SUCCEEDED','ended_at':now(),'exit_code':0})
+
+
+
 @app.post("/api/profiles")
 async def create_profile(body: Profile):
+    if body.product in sources.JDBC: await test_profile(body)
     return save_profile(body.model_dump() | {"password": body.password or ""})
 
 
@@ -1118,6 +1308,9 @@ async def create_profile(body: Profile):
 async def update_profile(ident: str, body: Profile):
     old = secret_profile(ident)
     p = body.model_dump() | {"id": ident}
+    if body.product in sources.JDBC: await test_profile(body,ident)
+    if old.get('product') in sources.JDBC and body.product!=old['product'] and body.password is None:
+        raise HTTPException(422,'Re-enter the password for a changed endpoint.')
     if body.password is None:
         p["password"] = old.get("password", "")
     task = subscriber_tasks.pop(ident, None)
@@ -1160,7 +1353,10 @@ async def delete_profile(ident: str):
 
 @app.post("/api/profiles/{ident}/probe")
 async def probe_endpoint(ident: str):
-    await probe(secret_profile(ident))
+    p=secret_profile(ident)
+    if p.get('product') in sources.JDBC:
+        return await checked_catalog(p,sources.Config(),'test')
+    await probe(p)
     return telemetry[ident]
 
 
@@ -1330,7 +1526,7 @@ async def queue_run(ident: str, automatic: bool = False):
     # deleting a job or its parent cannot leave a newly queued orphan run.
     if resolve_job(get("job", ident)) != j:
         raise HTTPException(409, "작업 설정이 변경됐습니다. 새로고침 후 다시 실행하세요")
-    if j["kind"] == "file-import":
+    if uses_file(j):
         source = await refresh_file(j, force=True)
         if not source.get("snapshot_file") or source.get("error"):
             raise HTTPException(409, source.get("error") or "입력 파일 확인 중입니다")
@@ -1338,17 +1534,20 @@ async def queue_run(ident: str, automatic: bool = False):
             raise HTTPException(409, "파일 확인 중 작업 설정이 변경됐습니다")
         # No await between the final conflict check and queue insertion.
         await preflight(j)
-        if resolve_job(get("job", ident)) != j or metadata(DATA / "files" / j["file_id"]) != source["metadata"]:
+        if resolve_job(get("job", ident)) != j or metadata(input_path(get("file",j["file_id"])),file_limit(get("file",j["file_id"]))) != source["metadata"]:
             raise HTTPException(409, "작업 또는 입력 파일이 변경됐습니다. 다시 실행하세요")
+        if automatic and (get_watch(j).get('attempted')==source['fingerprint'] or any(
+            r['job_id']==ident and r['status'] in ACTIVE for r in objects('run'))):
+            raise HTTPException(409,'Import already submitted.')
         if automatic and not j.get("watch_file", True):
             raise HTTPException(409, "자동 가져오기가 비활성화되었습니다")
         j = j | {"file_source": source}
-    if j['kind'] in adapters.CDC or j['kind'] in {'mongo-import','compare'}:
+    if j.get('source_mode') or j['kind'] in adapters.CDC or j['kind'] in {'mongo-import','compare'}:
         j = j | {'_endpoint_signature':endpoint_signature(j)}
-    if is_managed(j):
+    if is_managed(j) or j.get('source_mode')=='rdb':
         j=j|{'_ingest_settings':ingest_settings(j)}
     run = {"id": uid(), "job_id": ident, "snapshot": j | {"_execution":{"engine":adapters.engine(j),"command":adapters.cli(j),"runtime_version":RUNTIME["version"],"options":adapters.normalize_options(j)}}, "status": "QUEUED", "created_at": now(), "validation": "NOT_RUN", "trigger": "file-change" if automatic else "manual"}
-    if j["kind"] == "file-import":
+    if uses_file(j):
         watch = get_watch(j)
         put("file-watch", watch | {"attempted": source["fingerprint"], "armed": True, "last_run_id": run["id"], "error": None})
     put("run", run)
@@ -1449,6 +1648,7 @@ async def upload(file: UploadFile):
 @app.put("/api/files/{ident}")
 async def replace_file(ident: str, file: UploadFile):
     old = get("file", ident)
+    if old.get("library"): raise HTTPException(409,"Replace the file on the import volume.")
     return await save_upload(file, ident, old)
 
 
