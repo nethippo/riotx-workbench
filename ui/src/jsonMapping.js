@@ -29,6 +29,8 @@ export function scopeLabel(path) {
 export function sampleKey(c, data) {
   return c.prefix+c.keys.map(k=>{
     const row=data?.rows?.[0];
+    if(data?.array_lengths && Object.hasOwn(data.array_lengths,k))return data.array_lengths[k];
+    if(Array.isArray(row?.[k]))return row[k].length;
     if(row&&Object.hasOwn(row,k)&&['string','number'].includes(typeof row[k]))return row[k];
     return '{'+k+'}';
   }).join(':');

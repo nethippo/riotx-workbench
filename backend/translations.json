@@ -793,6 +793,7 @@
   "Redis 키 직접 지정": "Use a fixed Redis key",
   "Redis 키": "Redis key",
   "추천 키 필드": "Suggested key field",
+  "배열을 키 필드로 선택하면 항목 수를 사용합니다. 항목 수가 같으면 키가 중복될 수 있습니다.": "Array key fields use the number of items. Equal counts can produce duplicate keys.",
   "중첩 데이터는 JSON.SET을 권장합니다. SET을 선택하면 JSON 문자열로 저장합니다.": "JSON.SET is recommended for nested data. SET stores JSON as text.",
   "큰 값은 요약 표시": "Large values summarized",
   "JSON 필드명이 중복됩니다": "Duplicate JSON field",

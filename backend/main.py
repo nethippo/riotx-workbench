@@ -418,6 +418,8 @@ async def inspect_job_file(job, force=False):
         info=metadata(path,file_limit(f))
         mode=job.get('source_mode')
         options={'type':'guided','configuration':job['import_config'],'mode':mode} if mode else job.get("options", {})
+        if mode in ('json','jsonl'):
+            options['array_keys']='length'
         if mode and w.get('file_id') and w['file_id']!=f['id']:
             w={'id':job['id']}
         token = fingerprint(f["id"], info)
@@ -441,6 +443,8 @@ async def inspect_job_file(job, force=False):
                 try:
                     stats=await imports.preview(mode,sources.Config(**job['import_config']),snapshot,inspect=True)
                     result.update(records=stats.get('records'),count_note=None)
+                    if 'array_key' in stats:
+                        result['array_key']=stats['array_key']
                 except Exception as exc:
                     snapshot.unlink(missing_ok=True)
                     w['invalid_input']=[token,parser_key(options)]
@@ -1269,7 +1273,7 @@ async def execute_import(run):
     mode=job['source_mode']
     start=time.monotonic()
     summary={'phase':'validate','records':job.get('file_source',{}).get('records')}
-    literal=json_import.literal_writer(mode,sources.Config(**job['import_config']))
+    literal=json_import.literal_writer(mode,sources.Config(**job['import_config']),job.get('file_source'))
     engine='workbench-json' if literal else {'rdb':'workbench-managed','stream_file':'stream-replay'}.get(mode,'riotx')
     put('run',run|{'status':'RUNNING','engine':engine,
                    'import_status':summary})

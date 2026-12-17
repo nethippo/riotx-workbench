@@ -139,13 +139,16 @@ class Config(BaseModel):
     def template(self):
         return self.prefix + ":".join("#{" + key + "}" for key in self.keys)
 
-    def key(self, row, index=None):
+    def key(self, row, index=None, *, json_mode=False):
+        parts = []
         for name in self.keys:
             value = row.get(name)
+            if json_mode and isinstance(value, list):
+                value = len(value)
             if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip():
                 raise ji.field_error("Missing or invalid key field.", name, index)
-        parts = [row.get(k) for k in self.keys]
-        key = self.prefix + ":".join(map(str, parts))
+            parts.append(str(value))
+        key = self.prefix + ":".join(parts)
         if key.startswith("wb:dedup:") or len(key.encode()) > 4096:
             raise ValueError("Invalid key prefix")
         return key
@@ -364,22 +367,29 @@ def check_row(idx, cfg, row, i, json_mode=False):
                 raise ji.field_error("Missing value field", name, i)
             if cfg.command == "hset" and isinstance(row[name], (dict, list)):
                 raise ji.field_error("Nested values require SET or JSON.SET.", name, i)
+    key = cfg.key(row, i, json_mode=json_mode)
     try:
-        idx.execute("INSERT INTO seen VALUES (?)", (cfg.key(row, i),))
+        idx.execute("INSERT INTO seen VALUES (?)", (key,))
     except sqlite3.IntegrityError as exc:
         raise ValueError(f"Duplicate input key · {i}") from exc
+    return key
 
 
 def file_rows(path, cfg, fmt, output=None, inspect=False, validate=False):
     samples = []
     count = 0
+    json_mode = fmt in ("json", "jsonl")
+    array_key = False
     with closing(sqlite3.connect("")) as idx:
         idx.execute("CREATE TABLE seen(k TEXT PRIMARY KEY)")
         for count, row in enumerate(rows(path, fmt, cfg), 1):
             if not isinstance(row, dict):
                 raise ValueError("Expected JSON objects.")
+            # The native template interpolates raw values. Detect arrays even past the preview.
+            if inspect and json_mode and not array_key:
+                array_key = any(isinstance(row.get(k), list) for k in cfg.keys)
             if output or validate:
-                check_row(idx, cfg, row, count, fmt in ("json", "jsonl"))
+                check_row(idx, cfg, row, count, json_mode)
             if output:
                 payload = (
                     row
@@ -395,7 +405,9 @@ def file_rows(path, cfg, fmt, output=None, inspect=False, validate=False):
         raise ValueError("Empty input.")
     columns = list(samples[0])
     extra = {}
-    if fmt in ("json", "jsonl") and not (output or inspect):
+    if json_mode and inspect:
+        extra["array_key"] = array_key
+    elif json_mode and not output:
         columns = list(dict.fromkeys(k for row in samples for k in row))
         extra = ji.extra_preview(path, fmt, cfg, samples, columns)
     return {

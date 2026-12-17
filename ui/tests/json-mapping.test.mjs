@@ -43,3 +43,14 @@ test('flat record mapping retains the hash default and numeric zero keys',()=>{
   assert.equal(sampleKey(cfg,data),'record:0');
   assert.deepEqual(cfg.columns,['name']);
 });
+
+test('array key previews use the item count while the sample and literal strings stay intact',()=>{
+  const cfg={prefix:'sbom:',keys:['components']};
+  const data={rows:[{components:'[759]'}],array_lengths:{components:759},truncated:true};
+  assert.equal(sampleKey(cfg,data),'sbom:759');
+  assert.equal(data.rows[0].components,'[759]');
+  assert.equal(sampleKey(cfg,{rows:[{components:[{id:1},{id:2}]}]}),'sbom:2');
+  assert.equal(sampleKey(cfg,{array_lengths:{components:0},rows:[]}), 'sbom:0');
+  assert.equal(sampleKey({...cfg,keys:['id','components']},
+    {rows:[{id:'[42]',components:[]}]}),'sbom:[42]:0');
+});

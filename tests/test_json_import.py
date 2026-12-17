@@ -44,6 +44,49 @@ class JsonImports(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview["rows"], self.doc["components"])
         self.assertEqual(src.file_rows(self.path, cfg, "json", inspect=True)["records"], 2)
 
+    async def test_array_key_uses_count_for_preview_validation_and_storage(self):
+        self.doc["components"] = [{"id": i} for i in range(759)]
+        self.path.write_text(json.dumps(self.doc))
+        cfg = self.config(keys=["components"], prefix="sbom:", json_document=True, command="json.set")
+        data = await import_runner.preview("json", cfg, self.path, validate=True)
+        self.assertEqual(data["examples"], ["sbom:759"])
+        self.assertEqual(data["array_lengths"]["components"], 759)
+        self.assertEqual(ji.compact_sample(data["rows"][0])["components"], "[759]")
+        with patch.object(ji, "client") as client:
+            dest = client.return_value
+            dest.aclose = AsyncMock()
+            pipe = MagicMock()
+            dest.pipeline.return_value.__aenter__.return_value = pipe
+            pipe.execute = AsyncMock()
+            await ji.write(self.path, "json", cfg, {}, self.directory, MagicMock())
+            pipe.execute_command.assert_called_once_with("JSON.SET", "sbom:759", "$", self.path.read_bytes())
+            pipe.execute.assert_awaited_once()
+
+    async def test_projected_array_keys_use_counts_even_past_preview(self):
+        rows = [{"id": str(i), "parts": i} for i in range(20)] + [{"id": "[42]", "parts": []}]
+        self.path.write_text("\n".join(map(json.dumps, rows)))
+        cfg = self.config(keys=["id", "parts"], columns=["id"], command="json.set")
+        stats = await import_runner.preview("jsonl", cfg, self.path, inspect=True)
+        self.assertTrue(ji.literal_writer("jsonl", cfg, stats))
+        with self.assertRaisesRegex(ValueError, "literal"):
+            import_runner.native_args({"source_mode": "jsonl", "file_source": stats}, cfg, None, None)
+        staged = self.directory / "projected"
+        self.assertEqual(ji.stage(self.path, "jsonl", cfg, staged), 21)
+        key, payload = json.loads(staged.read_text().splitlines()[-1])
+        self.assertEqual(key, "record:[42]:0")
+        self.assertEqual(json.loads(payload), rows[-1])
+
+    async def test_array_count_collisions_fail_before_writing(self):
+        self.path.write_text('[{"parts":["a"]},{"parts":["b"]}]')
+        cfg = self.config(keys=["parts"], json_whole=True, command="set")
+        with patch.object(ji, "client") as client:
+            with self.assertRaisesRegex(ValueError, "Duplicate input key · 2"):
+                await ji.write(self.path, "json", cfg, {}, self.directory, MagicMock())
+            client.assert_not_called()
+        self.path.write_text('{"parts":{"id":1}}')
+        with self.assertRaisesRegex(ValueError, "Missing or invalid key field"):
+            await import_runner.preview("json", cfg, self.path, validate=True)
+
     def test_literal_fields_and_separate_sql_rules(self):
         cfg = self.config(keys=["bom-ref"], columns=["$schema", "a.b", "extra data", "--flag", "한글"])
         self.assertTrue(ji.literal_writer("json", cfg))

@@ -228,6 +228,8 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
           {t('Use a fixed Redis key')}</label>}
         {!fixed&&<div className="import-fields">{fields('keys','Key fields')}{!whole&&fields('columns','Value fields')}</div>}
         {jsonInput&&!fixed&&data.suggested_key&&<small>{t('Suggested key field')} · {data.suggested_key}</small>}
+        {jsonInput&&c.keys.some(k=>Object.hasOwn(data.array_lengths||{},k))&&
+          <small>{t('Array key fields use the number of items. Equal counts can produce duplicate keys.')}</small>}
         <div className="form-grid">{text('prefix',fixed?'Redis key':'Key prefix')}{select('command','Redis 쓰기 명령',writeOptions)}
           {c.command==='set'&&!whole&&select('value','String value',[['','Whole record'],...c.columns.map(k=>[k,k])])}</div>
         {invalidNested&&<p role="alert" className="warning-note">{t('Nested values require SET or JSON.SET.')} · {invalidNested}</p>}

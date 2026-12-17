@@ -145,6 +145,8 @@ def extra_preview(path, mode, cfg, samples, columns):
     return {
         "root": root,
         "arrays": choices,
+        # Keep first-row key previews accurate even when compact_sample abbreviates the array.
+        "array_lengths": {k: len(v) for k, v in samples[0].items() if isinstance(v, list)},
         "nested": nested,
         "suggested_key": suggested,
         "suggested_command": "json.set" if nested else "hset",
@@ -167,11 +169,12 @@ def compact_sample(row):
     return result
 
 
-def literal_writer(mode, cfg):
+def literal_writer(mode, cfg, source=None):
     return mode in ("json", "jsonl") and (
         cfg.json_whole
         or cfg.json_document
         or bool(cfg.json_path)
+        or bool(source and source.get("array_key"))
         or any(not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,127}", k) for k in cfg.keys + cfg.columns)
     )
 
@@ -192,8 +195,7 @@ def stage(path, mode, cfg, target):
         for count, row in enumerate(rows(path, mode, cfg), 1):
             if not isinstance(row, dict):
                 raise ValueError(f"Expected JSON objects. · #{count}")
-            check_row(idx, cfg, row, count, json_mode=True)
-            key = cfg.key(row)
+            key = check_row(idx, cfg, row, count, json_mode=True)
             if cfg.json_document:
                 # The document is already immutable. Read its original bytes at write time.
                 payload = None
