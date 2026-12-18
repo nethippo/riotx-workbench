@@ -16,7 +16,12 @@
 1. 상단 **연결 관리 → 연결 추가**를 누릅니다.
 2. 이름과 `redis://host:6379/0` 또는 TLS용 `rediss://host:6379/0`을 입력합니다.
 3. 사용자 이름과 비밀번호는 URL에 넣지 말고 별도 필드에 입력합니다.
-4. Cluster 여부·활동 구독·키 이름 마스킹을 선택하고 저장합니다.
+4. Redis Open Source는 **단일 엔드포인트 (프록시 포함)** 또는 **클러스터**를 선택합니다. Redis Enterprise Software는 **단일 엔드포인트** 또는 **OSS Cluster compatible**을 선택합니다. Enterprise에서는 해당 DB의 [OSS Cluster API 설정](https://redis.io/docs/latest/operate/rs/databases/configure/oss-cluster-api/)을 확인하세요.
+5. **연결 테스트**로 입력 내용을 검사합니다. 활동 구독과 키 이름 마스킹을 정한 뒤 **연결 저장**을 누르면 다시 검사합니다. 실패하면 기존 프로필은 유지됩니다.
+
+클러스터는 시작 노드 주소 하나를 입력하고 DB 번호를 생략하거나 `/0`을 사용하세요. Workbench가 클러스터 상태와 16,384개 슬롯의 할당을 확인한 다음 모든 기본 노드에 PING을 보냅니다. Enterprise는 기본 샤드를 담당하는 노드의 프록시 주소에 접속합니다. 예를 들어 `2/3`은 대상 3곳 가운데 2곳에서 PONG을 받았다는 뜻입니다. 시작 주소만 외부에 공개된 환경에서는 각 노드가 광고하는 주소와 포트도 컨테이너에서 접근 가능한지 점검하세요.
+
+클러스터 검사에는 `PING`, `CLUSTER INFO`, `CLUSTER SLOTS`, `COMMAND` 권한이 필요합니다. 단일 연결에서 클러스터 정보를 확인할 수 없으면 PING만 확인했다는 안내가 나옵니다. 클러스터 여부를 관리자가 확인한 뒤 해당 방식을 선택하세요. 검사는 서버 설정이나 ACL을 변경하지 않습니다.
 
 Docker에서 `localhost`는 Workbench 컨테이너 자신입니다. 데모 Redis는 `redis://source:6379/0`, `redis://target:6379/0`을 사용합니다. 운영 Compose에는 이 서비스들이 없으므로 실제 Redis DNS나 접속 가능한 주소를 등록합니다. ECS에서는 호스트 VPC에서 Redis까지의 라우팅·보안 그룹·TLS·ACL을 확인합니다.
 

@@ -34,6 +34,14 @@ CSV·JSON·JSON Lines의 **전체 키 검사**에서 모든 입력 행의 중복
 
 ![새 작업의 업무 작업공간으로 기존 Inventory를 선택한 화면](docs/screenshots/ko/11-workspace-picker.png)
 
+### DB 가져오기
+
+**새 작업 만들기 → DB 가져오기**에서 PostgreSQL 또는 MySQL 연결을 고른 뒤 이 작업에 사용할 데이터베이스와 테이블을 선택합니다. 스키마가 여러 개면 스키마도 선택하세요. 저장된 연결 정보는 그대로 유지됩니다. SQLite는 백업 파일을 고릅니다. 테이블의 열 정보를 읽으면 **미리보기**가 활성화됩니다.
+
+`Item` 테이블의 기본 키가 `Id`라면 Redis 키로 `db:Item:#{Id}`를 제안합니다. 접두사와 필드 순서, 열별 추천 자료형을 바꿀 수 있습니다. 고정 소수점과 날짜는 문자열로 추천합니다. 자료형을 유지한 문서가 필요하면 `JSON.SET`을 선택하세요. 자료형을 변환하는 작업은 변환된 행과 키 인덱스를 저장할 임시 디스크 공간이 필요합니다.
+
+![Item 테이블의 Redis 키 템플릿과 열별 추천 자료형](docs/screenshots/ko/12-db-import.png)
+
 ### 비교 결과
 
 **소스 기준 일치**는 선택한 소스 키가 해당 실행의 QUICK 또는 FULL 기준을 충족했다는 뜻입니다. 기본 결과에는 **타깃 전용 키 미확인**이 함께 표시됩니다. 상위 복제 설정에서 **타깃 전용 키 확인**을 켜면 하위 비교가 같은 범위의 타깃 키도 확인합니다. 실행 이력에는 당시의 검사 방향과 방식이 남습니다.
@@ -52,13 +60,24 @@ CSV·JSON·JSON Lines의 **전체 키 검사**에서 모든 입력 행의 중복
 
 ![비교 로그와 아래쪽 실행 이력 서랍](docs/screenshots/ko/05-logs.png)
 
-![연결 프로필과 삭제 옵션](docs/screenshots/ko/06-connections.png)
+### Redis 연결 방식
 
-![다크 모드 연결 설정과 입력 포커스](docs/screenshots/ko/09-connections-dark.png)
+**연결 관리 → 연결 추가**에서 제품 유형과 연결 방식을 선택합니다. 소스와 타깃에 같은 설정을 사용합니다.
 
-**연결 저장**을 누르면 Workbench가 입력한 Redis 또는 Redis Enterprise 주소로 `PING`을 보내고 `PONG`을 받아야 저장합니다. 검사에 실패하면 연결 창에 원인이 표시되며 기존 설정과 활동 구독은 유지됩니다. 저장된 비밀번호가 있는 상태에서 호스트, 포트 또는 TLS 방식을 변경하면 비밀번호를 다시 입력하세요.
+| 제품 | 단일 엔드포인트 | 클러스터 연결 |
+| --- | --- | --- |
+| Redis Open Source | 단일 서버 또는 라우팅 프록시 | **클러스터**를 선택하고 시작 노드 주소 입력 |
+| Redis Enterprise Software | 데이터베이스 엔드포인트 | [DB에 OSS Cluster API를 활성화](https://redis.io/docs/latest/operate/rs/databases/configure/oss-cluster-api/)한 뒤 **OSS Cluster compatible** 선택 |
 
-Docker에서 `localhost`는 Workbench 컨테이너를 가리킵니다. 호스트의 6379 포트로 공개한 Redis라면 해당 환경에서 지원하는 경우 `redis://host.docker.internal:6379/0`을 사용하세요. PING 검사는 입력한 주소 한 곳을 대상으로 합니다. 클러스터의 다른 노드 접속이나 복제에 필요한 읽기·쓰기 권한은 별도로 확인하세요.
+**연결 테스트**는 입력한 설정으로 접속만 확인합니다. **연결 저장**을 누르면 같은 검사를 다시 합니다. Workbench는 `PING`을 보내고 클러스터 연결이 필요한지 확인합니다. 단일 엔드포인트에서 권한 등의 이유로 PING만 확인할 수 있으면 화면에 표시합니다. 검사에 실패하면 기존 설정과 활동 구독은 유지됩니다. 호스트, 포트 또는 TLS 방식을 변경하면 비밀번호를 다시 입력하세요.
+
+![Redis Open Source 클러스터 접속 및 슬롯 검사 결과](docs/screenshots/ko/06-connections.png)
+
+클러스터 방식은 DB 0을 사용합니다. `CLUSTER INFO`로 상태를 확인하고 `CLUSTER SLOTS`로 슬롯 16,384개가 모두 할당됐는지 검사합니다. Redis 클라이언트가 초기화 과정에서 `COMMAND`도 사용합니다. Workbench에서 각 기본 노드가 알려준 주소에 접속해 `PONG`을 받아야 합니다. 작업별 읽기·쓰기 권한은 별도로 확인하세요.
+
+![다크 모드에서 Redis Enterprise의 OSS Cluster compatible 설정](docs/screenshots/ko/09-connections-dark.png)
+
+Docker에서 `localhost`는 Workbench 컨테이너를 가리킵니다. 호스트의 6379 포트로 공개한 Redis라면 해당 환경에서 지원하는 경우 `redis://host.docker.internal:6379/0`을 사용하세요.
 
 ![Docker의 localhost 연결 실패 시 저장 창에 표시되는 Redis PING 안내](docs/screenshots/ko/10-connection-ping.png)
 

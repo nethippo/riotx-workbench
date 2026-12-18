@@ -22,7 +22,7 @@ import httpx
 import redis.asyncio as redis
 from redis import exceptions as redis_errors
 from cryptography.fernet import Fernet
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
@@ -40,6 +40,7 @@ from .audit import Audit, SCHEMA as AUDIT_SCHEMA
 from . import runtime_adapters as adapters, json_keys
 from . import comparison_results, target_keys, import_sources as sources, import_runner as imports, json_import
 from .ingest import replicate as managed_replicate, client as binary_client
+from .redis_checks import check_mode
 from .mongo_source import import_mongo, mongo_client, validate_filter, manifest_signature
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,7 +122,8 @@ def secret_profile(ident):
 def public_profile(ident):
     p = secret_profile(ident)
     p.setdefault('product','redis')
-    p.setdefault('connection_mode','cluster' if p.get('cluster') else 'proxy')
+    if p['product'] in adapters.REDIS and p.get('connection_mode', 'legacy') == 'legacy':
+        p['connection_mode'] = 'cluster' if p.get('cluster') else 'proxy'
     p.setdefault('bloom_enabled',p['product']=='enterprise')
     p.setdefault('deployment','standard')
     return {k: v for k, v in p.items() if k not in {"password"}} | {"has_password": bool(p.get("password"))}
@@ -210,8 +212,11 @@ class Profile(BaseModel):
             except ValueError:
                 raise ValueError("Redis 포트는 1~65535 사이여야 합니다.") from None
             if p.path and not re.fullmatch(r'/\d+',p.path):raise ValueError('DB 번호는 정수여야 합니다')
-            if self.connection_mode=='cluster':self.cluster=True
-            elif self.connection_mode=='proxy' or self.product=='enterprise':self.cluster=False
+            if self.connection_mode == 'legacy':
+                self.connection_mode = 'cluster' if self.cluster else 'proxy'
+            self.cluster = self.connection_mode == 'cluster'
+            if self.cluster and p.path and p.path != '/0':
+                raise ValueError('클러스터 연결은 DB 0만 지원합니다. URL에서 DB 번호를 생략하거나 /0을 사용하세요.')
             if self.product=='enterprise' and self.bloom_enabled is None:self.bloom_enabled=True
             if self.deployment=='active-active':self.bloom_enabled=False
         return self
@@ -274,16 +279,17 @@ def redis_password(body, old):
     return old["password"]
 
 
-async def check_redis_ping(profile):
-    """Check only the configured endpoint, including the DB, TLS and ACL settings."""
+async def check_redis_connection(profile):
+    """Test the configured endpoint before doing any cluster discovery."""
     try:
-        async with asyncio.timeout(4):
-            client = redis_client(profile, health_check_interval=0)
-            try:
+        client = redis_client(profile, health_check_interval=0)
+        try:
+            async with asyncio.timeout(4):
                 if await client.ping() is not True:
                     raise HTTPException(422, "Redis PING에 PONG 응답이 없습니다. Redis 주소와 포트를 확인하세요.")
-            finally:
-                await client.aclose()
+            return await check_mode(client, profile, node_clients)
+        finally:
+            await client.aclose()
     except redis_errors.AuthenticationError:
         detail = "Redis PING 인증에 실패했습니다. ACL 사용자와 비밀번호를 확인하세요."
     except redis_errors.NoPermissionError:
@@ -297,8 +303,6 @@ async def check_redis_ping(profile):
             detail = "Redis PING 연결 실패. Workbench에서 접근할 수 있는 주소인지 확인하고 포트와 TLS 설정을 점검하세요."
     except (redis_errors.RedisError, ValueError, OverflowError):
         detail = "Redis PING 실패. Redis 서버 상태와 DB 번호, 연결 설정을 확인하세요."
-    else:
-        return
     # Driver exceptions may contain addresses or credentials.
     raise HTTPException(422, detail)
 
@@ -1251,8 +1255,7 @@ async def test_profile(body:Profile,ident:str=''):
     p=body.model_dump()
     if body.product in adapters.REDIS:
         p["password"] = redis_password(body, secret_profile(ident) if ident else None)
-        await check_redis_ping(p)
-        return {"ok": True}
+        return {"ok": True, "verification": await check_redis_connection(p)}
     if ident and body.password is None:
         old=secret_profile(ident)
         if (old['url'],old['product'])!=(p['url'],p['product']):
@@ -1262,8 +1265,10 @@ async def test_profile(body:Profile,ident:str=''):
 
 
 @app.get('/api/profiles/{ident}/catalog')
-async def profile_catalog(ident:str,namespace:str='',table:str=''):
-    return await checked_catalog(secret_profile(ident),sources.Config(namespace=namespace,table=table),'catalog')
+async def profile_catalog(ident:str,namespace:str='',table:str='',
+                          database:str=Query('', max_length=128, pattern=r'^[a-zA-Z0-9_-]*$')):
+    cfg = sources.Config(namespace=namespace, table=table, db_name=database)
+    return await checked_catalog(secret_profile(ident), cfg, 'catalog')
 
 
 @app.get('/api/imports/library')
@@ -1338,7 +1343,7 @@ async def json_key_report(body:Job, version:str='', download:bool=False, reveal:
 
 
 @app.post('/api/imports/preview')
-async def preview_import(body:Job,validate:bool=False):
+async def preview_import(body:Job,validate:bool=False,metadata_only:bool=False):
     mode=body.source_mode
     cfg=body.import_config
     if mode not in sources.MODES or not cfg: raise HTTPException(422,'Missing import configuration.')
@@ -1358,7 +1363,11 @@ async def preview_import(body:Job,validate:bool=False):
             await imports.target_check(target,mode,cfg)
         if mode=='redis_stream' and not cfg.stream: raise ValueError('Enter the stream key.')
         if path: before=metadata(path,file_limit(f))
-        result=await imports.preview(mode,cfg,path,profile,not target or target.get('mask_keys',True),validate=validate)
+        if metadata_only and mode=='sqlite' and not validate:
+            cfg.validate_mapping(mode, False)
+            result = await asyncio.to_thread(sources.sqlite_info, path, cfg, metadata_only=True)
+        else:
+            result=await imports.preview(mode,cfg,path,profile,not target or target.get('mask_keys',True),validate=validate)
         if path:
             if metadata(path,file_limit(f))!=before: raise HTTPException(409,'Input changed. Preview again.')
             result['version']=fingerprint(f['id'],before)
@@ -1388,9 +1397,12 @@ async def execute_import(run):
     mode=job['source_mode']
     start=time.monotonic()
     summary={'phase':'validate','records':job.get('file_source',{}).get('records')}
-    literal=json_import.literal_writer(mode,sources.Config(**job['import_config']),job.get('file_source'))
+    cfg=sources.Config(**job['import_config'])
+    literal=json_import.literal_writer(mode,cfg,job.get('file_source'))
     engine={'rdb':'workbench-managed','stream_file':'stream-replay'}.get(mode,'riotx')
-    if literal:
+    if mode in ('jdbc','sqlite') and cfg.db_types:
+        engine='workbench-db'
+    elif literal:
         engine='workbench-csv' if mode=='csv' else 'workbench-json'
     put('run',run|{'status':'RUNNING','engine':engine,
                    'import_status':summary})
@@ -1421,21 +1433,26 @@ async def execute_import(run):
 
 @app.post("/api/profiles")
 async def create_profile(body: Profile):
-    if body.product in sources.JDBC or body.product in adapters.REDIS:
+    if body.product in sources.JDBC:
         await test_profile(body)
-    return save_profile(body.model_dump() | {"password": body.password or ""})
+    p = body.model_dump() | {"password": body.password or ""}
+    result = {}
+    if body.product in adapters.REDIS:
+        result["verification"] = await check_redis_connection(p)
+    return save_profile(p) | result
 
 
 @app.put("/api/profiles/{ident}")
 async def update_profile(ident: str, body: Profile):
     old = secret_profile(ident)
     p = body.model_dump() | {"id": ident}
+    result = {}
     if body.product in sources.JDBC: await test_profile(body,ident)
     if old.get('product') in sources.JDBC and body.product!=old['product'] and body.password is None:
         raise HTTPException(422,'Re-enter the password for a changed endpoint.')
     if body.product in adapters.REDIS:
         p["password"] = redis_password(body, old)
-        await check_redis_ping(p)
+        result["verification"] = await check_redis_connection(p)
         if secret_profile(ident) != old:
             raise HTTPException(409, "검사 중 연결 설정이 변경됐습니다. 연결을 다시 선택하세요.")
     elif body.password is None:
@@ -1445,7 +1462,7 @@ async def update_profile(ident: str, body: Profile):
     if task:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    return saved
+    return saved | result
 
 
 @app.delete("/api/profiles/{ident}")

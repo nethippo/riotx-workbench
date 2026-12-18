@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
-from . import import_sources as src, import_special as special, ingest, json_import
+from . import import_sources as src, import_special as special, ingest, json_import, db_values
 
 FORMAT_ERRORS = (
     OSError,
@@ -111,6 +111,8 @@ async def preview(mode, cfg, path=None, profile=None, mask=True, inspect=False, 
             ]
         if cfg.csv_indexed:
             data["rows"] = [{k: row[k] for k in data["columns"]} for row in data["rows"]]
+        if cfg.db_types and validate:
+            db_values.validate_sample(data, cfg)
         return data
     except FORMAT_ERRORS as exc:
         raise ValueError(INVALID) from exc
@@ -157,7 +159,7 @@ def native_args(job, cfg, profile, target, file_path=None, query=None, normalize
         args[:1] = src.JAVA + ["WorkbenchRiotx"]
         if mode == "jdbc":
             env.update(src.db_env(profile))
-            url = src.jdbc_url(profile)
+            url = src.jdbc_url(profile, cfg.db_name)
         else:
             url = "jdbc:sqlite:" + file_path.resolve().as_uri() + "?mode=ro&immutable=1"
             args.append("--jdbc-driver=org.sqlite.JDBC")
@@ -251,6 +253,10 @@ async def run(job, source, target, directory, audit, status, log):
     query = None
     status(phase="read")
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        if mode in ("jdbc", "sqlite") and cfg.db_types:
+            log("Workbench · DB")
+            await db_values.write(path, cfg, source, target, Path(tmp), status)
+            return
         if json_import.literal_writer(mode, cfg, job.get("file_source")):
             log("Workbench · CSV" if mode == "csv" else "Workbench · JSON")
             await json_import.write(path, mode, cfg, target, Path(tmp), status)

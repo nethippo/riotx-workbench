@@ -10,6 +10,8 @@ import {jsonDefaults,keyDefaults,isJSON,jsonScope,suggestedMapping,scopeLabel,sa
 import {JsonKeyReview,useJsonKeyCheck} from './JsonKeyReview.jsx';
 import {JsonFieldTree} from './JsonFieldTree.jsx';
 import './import.css';
+import {DatabaseMapping,DatabaseSource,useDatabaseCatalog} from './DatabaseImport.jsx';
+import {dbDefaults,dbMapping,dbMode,dbPrefix} from './dbMapping.js';
 
 export const groups={
   'file-import':['csv','json','jsonl'], 'db-import':['jdbc','sqlite'],
@@ -21,8 +23,8 @@ const recordModes=['csv','json','jsonl','jdbc','sqlite'];
 export const hasInput=j=>j?.kind==='file-import'||['sqlite','rdb','stream_file'].includes(j?.source_mode);
 export const autoAllowed=j=>!(j.source_mode==='rdb'&&j.import_config.replace||j.source_mode==='stream_file'&&!j.import_config.preserve);
 export const isDb=p=>['postgresql','mysql'].includes(p.product);
-const defaults={...jsonDefaults,delimiter:',',encoding:'utf-8-sig',header:true,names:[],skip:0,columns:[],keys:[],prefix:'record:',
-  table:'',namespace:'',command:'hset',value:'',stream:'',stream_format:'jsonl',offset:'0-0',pattern:'*',
+const defaults={...jsonDefaults,...dbDefaults,delimiter:',',encoding:'utf-8-sig',header:true,names:[],skip:0,columns:[],keys:[],prefix:'record:',
+  command:'hset',value:'',stream:'',stream_format:'jsonl',offset:'0-0',pattern:'*',
   database:0,datatype:'',preserve:true,replace:false,rate:0,batch:50,fetch:500,timeout:120};
 const split=v=>v.split(',').map(x=>x.trim()).filter(Boolean);
 const port=kind=>kind==='mysql'?'3306':'5432';
@@ -78,11 +80,14 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
   const [job,J]=useState(()=>({name:j.name,workspace:j.workspace,kind:j.kind,source_mode:j.source_mode,
     options_version:'2.0.0',source_id:j.source_id||'',file_id:j.file_id||'',target_id:j.target_id||'',
     import_config:{...defaults,...rowSettings(j.source_mode,initial),...csvDefaults(j.source_mode,initial),...j.import_config},watch_file:!!j.watch_file}));
-  const [page,step]=useState(0),[data,sample]=useState(null),[tables,catalog]=useState([]),[newDb,addDb]=useState(false);
+  const [page,step]=useState(0),[data,sample]=useState(null),[newDb,addDb]=useState(false);
   const [names,rename]=useState((job.import_config.names||[]).join(', '));
   const [jsonRoot,setRoot]=useState(null);
   const wizard=useRef(null);
-  useLayoutEffect(()=>{const body=wizard.current?.closest('.modal-body');if(body)body.scrollTop=0},[page]);
+  useLayoutEffect(()=>{
+    wizard.current?.closest('.modal-body')?.scrollTo(0,0);
+    wizard.current?.querySelector('.import-body')?.scrollTo(0,0);
+  },[page]);
   const mode=job.source_mode,c=job.import_config,record=recordModes.includes(mode),file=hasInput(job);
   const jsonInput=isJSON(mode),fileRecord=supportsRows(mode);
   const indexed=mode==='csv'&&c.csv_indexed;
@@ -99,7 +104,7 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
     if(mode==='csv'&&['csv_indexed','names','header','delimiter','skip','encoding'].some(k=>k in changes)){
       Object.assign(next.import_config,{keys:[],columns:[],value:'',csv_types:{},allow_update:false});
     }
-    if('csv_types' in changes)next.import_config.allow_update=false;
+    if('csv_types' in changes||(dbMode(mode)&&!('allow_update' in changes)))next.import_config.allow_update=false;
     if(fileRecord&&['keys','row_in_key','row_in_value','row_field','prefix','columns','value'].some(k=>k in changes)){
       next.import_config.allow_update=false;
     }
@@ -111,21 +116,19 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
     }
     if(!autoAllowed(next))next.watch_file=false;return next;
   })};
-  const reset=(kind,source_mode)=>{setRoot(null);sample(null);catalog([]);addDb(false);rename('');
+  const reset=(kind,source_mode)=>{setRoot(null);sample(null);addDb(false);rename('');
     patch({kind,source_mode,source_id:'',file_id:'',watch_file:false,import_config:{...defaults,...rowSettings(source_mode),...csvDefaults(source_mode),datatype:source_mode==='redis'?'string':''}})};
-  const choose=(key,id)=>{setRoot(null);catalog([]);sample(null);addDb(false);patch({[key]:id,
-    import_config:{...c,...jsonDefaults,...csvDefaults(mode),row_in_value:false,row_field:'row',namespace:'',table:'',columns:[],keys:[],value:'',allow_update:false}})};
+  const choose=(key,id)=>{setRoot(null);sample(null);addDb(false);patch({[key]:id,
+    import_config:{...c,...jsonDefaults,...csvDefaults(mode),row_in_value:false,row_field:'row',...dbDefaults,
+      ...(dbMode(mode)&&c.prefix===dbPrefix(c.table)?{prefix:'record:'}:{}),columns:[],keys:[],value:'',allow_update:false}})};
   const text=(k,label,placeholder='')=><label>{t(label)}<input value={c[k]} placeholder={placeholder} onChange={e=>config({[k]:e.target.value})}/></label>;
   const number=(k,label,min=0)=><label>{t(label)}<input type="number" min={min} value={c[k]??''} onChange={e=>config({[k]:e.target.value===''?null:Number(e.target.value)})}/></label>;
   const toggle=(k,label)=><label className="checkbox"><input type="checkbox" checked={!!c[k]} onChange={e=>config({[k]:e.target.checked})}/>{t(label)}</label>;
   const select=(k,label,choices)=><label>{t(label)}<select value={c[k]} onChange={e=>config({[k]:e.target.value,...(k==='command'?{value:'',allow_update:false}:{})})}>
     {choices.map(([v,l])=><option key={v} value={v}>{k==='value'&&v?l:t(l)}</option>)}</select></label>;
   const sourceChoices=s.profiles.filter(p=>mode==='jdbc'?isDb(p):redisProfile(p));
-  const loadTables=()=>act(async()=>{
-    const v=mode==='jdbc'?await api('/profiles/'+job.source_id+'/catalog'):
-      await api('/imports/preview',{...job,import_config:{...c,table:'',namespace:''}},'POST');
-    catalog(v.tables);
-  });
+  const database=dbMode(mode);
+  const db=useDatabaseCatalog(api,job,page===0,sourceChoices.find(p=>p.id===job.source_id));
   const filePreview=path=>api('/imports/preview',{...job,import_config:{...c,...jsonDefaults,...rowDefaults,
     json_path:path,keys:[],columns:[],csv_types:{},value:'',allow_update:false}},'POST');
   const recommend=(root,preview,scope)=>{
@@ -156,8 +159,9 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
       }
       sample(v);step(1);return;
     }
-    const v=mode==='csv'?await filePreview([]):await api('/imports/preview',job,'POST');
-    if(v.tables){catalog(v.tables);return}
+    const input=mode==='jdbc'?{...job,import_config:{...c,db_name:db.database}}:job;
+    const v=mode==='csv'?await filePreview([]):await api('/imports/preview',input,'POST');
+    if(database){config(dbMapping(c,v,db.database));sample(v);step(1);return}
     if(mode==='rdb'&&v.databases&&!(c.database in v.databases)){sample(v);throw Error(t('Selected logical database is empty or missing.')+' '+Object.keys(v.databases).join(', '))}
     if(indexed){
       if(!c.columns.length&&!c.row_in_value&&v.columns.length<=256)config({columns:v.columns});
@@ -197,11 +201,11 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
       value:'',command:on&&c.command==='hset'?'json.set':c.command,allow_update:false});
   };
   const valid=!busy&&!!job.name.trim()&&!!job.workspace.trim();
-  return <div ref={wizard} className="import-wizard">
+  return <div ref={wizard} className={database?'import-wizard db-wizard':'import-wizard'}>
     <ol>{['소스','Preview & mapping','타깃'].map((label,i)=><li key={label} aria-current={i===page?'step':undefined}>{i+1} · {t(label)}</li>)}</ol>
     <fieldset disabled={busy} className="import-body">
     {page===0&&<>
-      <div className="form-grid">
+      <div className="form-grid db-identity">
         <label>{t('작업 이름')}<input value={job.name} onChange={e=>patch({name:e.target.value})}/></label>
         <WorkspaceField names={workspaces} value={job.workspace} onChange={workspace=>patch({workspace})}/>
         <label>{t('작업 유형')}<select value={job.kind} onChange={e=>reset(e.target.value,groups[e.target.value][0])}>
@@ -214,15 +218,10 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
         <option value="">{t('선택 안 함')}</option>{sourceChoices.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         {mode==='jdbc'&&<button className="quiet" onClick={()=>addDb(!newDb)}>{newDb?t('취소'):t('연결 추가')}</button>}</div>
         {newDb&&<NewDatabase {...{api,act,busy}} done={p=>choose('source_id',p.id)}/>}</>}
-      {['sqlite','jdbc'].includes(mode)&&<><div className="form-grid"><button className="quiet" disabled={!job.source_id&&!job.file_id} onClick={loadTables}>{t('Load tables')}</button>
-        <label>{t('Table')}<select value={JSON.stringify([c.namespace,c.table])} onChange={e=>{
-          const [namespace,table]=JSON.parse(e.target.value);config({namespace,table,keys:[],columns:[],value:''})}}>
-          <option value={'["",""]'}>{t('Select a table.')}</option>
-          {c.table&&!tables.length&&<option value={JSON.stringify([c.namespace,c.table])}>{c.table}</option>}
-          {tables.map(r=><option key={r.schema+'.'+r.table} value={JSON.stringify([r.schema,r.table])}>{[r.schema,r.table].filter(Boolean).join('.')}</option>)}
-        </select></label></div>
-        <details><summary>{t('Primary key range')}</summary><div className="form-grid">{number('start','From (inclusive)',undefined)}{number('end','To (exclusive)',undefined)}</div></details>
-        {mode==='jdbc'&&toggle('count_rows','Count rows (additional query)')}</>}
+      {database&&!newDb&&<DatabaseSource key={db.source} model={db} c={c} config={config} live={mode==='jdbc'}/>}
+      {database&&!newDb&&db.ready&&<details><summary>{t('Query options')}</summary>
+        <div className="form-grid">{number('start','From (inclusive)',null)}{number('end','To (exclusive)',null)}</div>
+        {mode==='jdbc'&&toggle('count_rows','Count rows (additional query)')}</details>}
       {mode==='stream_file'&&<><div className="form-grid">{select('stream_format','Format',[['jsonl','JSONL'],['json','JSON'],['csv','CSV'],['xrange','XRANGE JSON']])}
         {text('stream','Stream key','orders:events')}</div>{toggle('preserve','Preserve message IDs')}
         {!c.preserve&&<p className="warning-note">{t('New IDs can duplicate events on replay. Automatic replay is disabled.')}</p>}</>}
@@ -288,14 +287,15 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
           {(c.row_in_key||c.row_in_value)&&<small>{t('Numbering starts at 1 for each import. Changing record order changes row numbers.')}</small>}
         </section>}
         {indexed&&<CsvMapping data={data} cfg={c} config={config}/>}
-        {!indexed&&!fixed&&!arrayDocument&&(!jsonInput||!data.field_tree?.length||!whole)&&<div className="import-fields">
+        {database&&<DatabaseMapping c={c} data={data} config={config} example={key}/>}
+        {!database&&!indexed&&!fixed&&!arrayDocument&&(!jsonInput||!data.field_tree?.length||!whole)&&<div className="import-fields">
           {(!jsonInput||!data.field_tree?.length)&&fields('keys','Key fields')}{!whole&&fields('columns','Value fields')}</div>}
         {jsonInput&&c.keys.some(k=>isArrayField(data,k))&&
           <small>{t('Array key fields use the number of items. Equal counts can produce duplicate keys.')}</small>}
-        {c.command==='set'&&!whole&&select('value','String value',[['',indexed?'Selected values':'Whole record'],...c.columns.map(k=>[k,indexed?k+' · '+csvOutputName(data,k):k])])}
+        {c.command==='set'&&!whole&&select('value','String value',[['',indexed||database&&Object.keys(c.db_types).length?'Selected values':'Whole record'],...c.columns.map(k=>[k,indexed?k+' · '+csvOutputName(data,k):k])])}
         <code>{c.command.toUpperCase()} {key}</code>
         {fileRecord&&<JsonKeyReview review={review} cfg={c} config={config} data={data} act={act} mode={mode} fixed={fixed}/>}
-        {!indexed&&c.command!=='hset'&&!c.value&&!whole&&<small>{t(c.keys.some(Array.isArray)?
+        {!indexed&&(!database||!Object.keys(c.db_types).length)&&c.command!=='hset'&&!c.value&&!whole&&<small>{t(c.keys.some(Array.isArray)?
           'Select the parent in Value fields to include its nested data.':'Whole record includes the key fields.')}</small>}</>}
       {mode==='redis'&&<>{text('prefix','Key prefix')}<p className="micro">{t('Text keys only. Use Redis replication to preserve expiry and other data types.')}</p></>}
       {mode==='redis_stream'&&<div className="form-grid">{text('prefix','Key prefix')}<label>{t('Key fields')}<input value={c.keys.join(',')} onChange={e=>config({keys:split(e.target.value)})}/></label></div>}
@@ -306,6 +306,7 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
       <label>{t('타깃 연결')}<select value={job.target_id} onChange={e=>patch({target_id:e.target.value,import_config:{...c,allow_update:false}})}>
         <option value="">{t('선택 안 함')}</option>{s.profiles.filter(redisProfile).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       {jsonInput&&<small>{jsonSelection}</small>}
+      {database&&<small>{[c.db_name,c.namespace!==c.db_name&&c.namespace,c.table].filter(Boolean).join(' · ')}</small>}
       <code>{t(modes[mode])} → {record?c.command.toUpperCase()+' '+key:job.kind}</code>
       {c.row_in_value&&<small>{t('Row number field name')} · {c.row_field} = 1, 2, …</small>}
       {(record||mode==='redis'||mode==='redis_stream')&&toggle('allow_update',c.command==='hset'&&!(mode==='redis'&&c.datatype==='string')?'Allow changes to matching hash fields':'Allow replacement of existing values')}
@@ -318,7 +319,7 @@ export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labe
     </fieldset>
     <div className="modal-actions">
       <button className="quiet" disabled={busy} onClick={()=>{clearError();if(page)step(page-1);else back(job)}}>{page?t('Previous'):t('Other job types')}</button>
-      <button className="primary" disabled={!valid||(page===0&&(!(file?job.file_id:job.source_id)||(['sqlite','jdbc'].includes(mode)&&!c.table)))||
+      <button className="primary" disabled={!valid||(page===0&&(!(file?job.file_id:job.source_id)||(database&&(newDb||!db.ready))))||
         (page===1&&record&&!mappingReady)||(page===2&&(!job.target_id||(record||mode==='redis'||mode==='redis_stream')&&!c.allow_update))}
         onClick={()=>page===0?inspect():page===1?step(2):submit()}>{busy?t('Checking…'):t(['Preview','Next','Validate and save'][page])}</button>
     </div>

@@ -34,6 +34,14 @@ In **Create a job → Workspaces**, choose an existing workspace or select **＋
 
 ![Choosing the existing Inventory workspace for a new job](docs/screenshots/en/11-workspace-picker.png)
 
+### DB import
+
+In **Create a job → DB import**, select a PostgreSQL or MySQL connection. Choose the database for this job, then a schema if needed, and a table. Changing databases here leaves the saved connection intact. For SQLite, choose a backup file. **Preview** becomes available once Workbench reads the table columns.
+
+For a table named `Item` with primary key `Id`, the suggested Redis key is `db:Item:#{Id}`. Edit the prefix, change the field order, or override the suggested value types before saving. Exact decimals and dates default to text. Use `JSON.SET` for typed documents. Typed imports need temporary disk space for the converted rows and a key index.
+
+![Redis key template and SQL-based value type suggestions for Item](docs/screenshots/en/12-db-import.png)
+
 ### Comparison results
 
 **Source keys match** reports the selected source keys at the configured QUICK or FULL level. The default result also says **Target-only keys not checked**. Enable **Check for target-only keys** in the parent replication settings to scan the target within the same key scope. The comparison history records the direction and mode used by each run.
@@ -52,13 +60,24 @@ Select a job and open **Global settings → Notifications and input settings** t
 
 ![Comparison logs and execution history drawer](docs/screenshots/en/05-logs.png)
 
-![Connection profiles and profile deletion options](docs/screenshots/en/06-connections.png)
+### Redis connection modes
 
-![Connection settings and field focus in dark mode](docs/screenshots/en/09-connections-dark.png)
+Use **Connections → Add connection** to choose a product and a connection mode. The same profile can be used as a source or a target.
 
-**Save connection** sends a Redis `PING` from Workbench to the configured Redis or Redis Enterprise endpoint. Workbench saves the profile only after receiving `PONG`. If the check fails, the dialog shows the error and the previous profile and activity subscription stay in place. Re-enter any saved password when changing the host, port, or TLS mode.
+| Product | Single endpoint | Cluster routing |
+| --- | --- | --- |
+| Redis Open Source | Standalone server or a routing proxy | **Cluster** with a seed node URL |
+| Redis Enterprise Software | Database endpoint | **OSS Cluster compatible** with the [OSS Cluster API enabled on the database](https://redis.io/docs/latest/operate/rs/databases/configure/oss-cluster-api/) |
 
-In Docker, `localhost` points to the Workbench container. For Redis published on the host at port 6379, try `redis://host.docker.internal:6379/0` if your runtime supports it. PING checks one endpoint. Verify access to other cluster nodes and replication read/write permissions separately.
+**Test connection** checks the draft without saving. **Save connection** repeats the check. Workbench sends `PING` and checks for cluster routing. With a single endpoint and restricted visibility it reports when only PING could be verified. A failed check preserves the saved profile and activity subscription. Re-enter the password when changing the host, port or TLS mode.
+
+![Redis Open Source cluster connection and verified slot coverage](docs/screenshots/en/06-connections.png)
+
+For cluster routing, use DB 0. Workbench checks `CLUSTER INFO`, discovers the topology with `CLUSTER SLOTS` and verifies all 16,384 slots and a `PONG` from every primary endpoint. The Redis client also uses `COMMAND` during discovery. The advertised addresses must be reachable from Workbench. Verify job-specific read and write permissions separately.
+
+![Enterprise OSS Cluster compatible mode in dark theme](docs/screenshots/en/09-connections-dark.png)
+
+In Docker, `localhost` points to the Workbench container. For Redis published on the host at port 6379, try `redis://host.docker.internal:6379/0` if your runtime supports it.
 
 ![Redis PING error for localhost in a Docker deployment](docs/screenshots/en/10-connection-ping.png)
 

@@ -1,10 +1,51 @@
 import React,{useEffect,useState} from 'react';
 import {t as tr,message} from './i18n.js';
+import {connectionMode,modeLabels} from './redisConnection.js';
 
 export function EnterpriseFields({p,set}){
- return <section className="ingest-fields"><label>{tr('제품 유형')}<select value={p.product||'redis'} onChange={e=>{const v=e.target.value;set('product',v);if(['mysql','postgresql'].includes(v)){set('url','jdbc:'+v+'://:'+(v==='mysql'?'3306':'5432')+'/');set('connector',{tls:true});set('observe',false);set('password','')}
-else if(['mysql','postgresql'].includes(p.product)){set('url','');set('connector',{});set('password','')}
-if(v==='enterprise'){set('connection_mode','proxy');set('cluster',false);set('bloom_enabled',true)}if(['mongodb','databricks','snowflake'].includes(v)){set('observe',false);set('bloom_enabled',false);set('cluster',false)}}}><option value="redis">Redis</option><option value="enterprise">Redis Enterprise Software</option><option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option><option value="mongodb">MongoDB</option><option value="databricks">Databricks</option><option value="snowflake">Snowflake</option></select></label>{['redis','enterprise',undefined].includes(p.product)&&<><label>{tr('연결 방식')}<select value={p.connection_mode||'legacy'} onChange={e=>{set('connection_mode',e.target.value);set('cluster',e.target.value==='cluster')}}><option value="legacy">{tr('기존 설정')}</option><option value="proxy">Proxy endpoint</option><option value="cluster">OSS Cluster API</option></select></label><label>{tr('배포 형태')}<select value={p.deployment||'standard'} onChange={e=>{set('deployment',e.target.value);if(e.target.value==='active-active')set('bloom_enabled',false)}}><option value="standard">Standard</option><option value="active-active">Active-Active</option></select></label><label className="checkbox"><input type="checkbox" checked={p.bloom_enabled??p.product==='enterprise'} disabled={p.deployment==='active-active'} onChange={e=>set('bloom_enabled',e.target.checked)}/>{tr('Bloom 사전 검사 사용')}</label><p className="micro">{tr('Enterprise는 Proxy와 Bloom 지원을 기본 가정합니다. 실제 명령 실패 시 정확한 키 검사로 대체합니다. 서버 모듈을 설치하거나 설정을 변경하지 않습니다.')}</p></>}{p.product==='mongodb'&&<p className="micro">{tr('mongodb:// 또는 mongodb+srv:// URL을 입력하세요. 인증 정보는 별도 필드에 입력합니다.')}</p>}</section>
+ const product=p.product||'redis',enterprise=product==='enterprise';
+ const mode=connectionMode(p);
+ const selectMode=value=>{
+  set('connection_mode',value);
+  set('cluster',value==='cluster');
+ };
+ const changeProduct=value=>{
+  set('product',value);
+  selectMode('proxy');
+  set('deployment','standard');
+  set('bloom_enabled',value==='enterprise');
+  if(!['redis','enterprise'].includes(value))set('observe',false);
+  if(['mysql','postgresql'].includes(value)){
+   set('url','jdbc:'+value+'://:'+(value==='mysql'?'3306':'5432')+'/');
+   set('connector',{tls:true});set('password','');
+  }else if(['mysql','postgresql'].includes(product)){
+   set('url','');set('connector',{});set('password','');
+  }
+ };
+ return <section className="ingest-fields profile-product">
+  <div className="profile-mode">
+  <label>{tr('제품 유형')}<select value={product} onChange={e=>changeProduct(e.target.value)}>
+   <option value="redis">Redis Open Source</option><option value="enterprise">Redis Enterprise Software</option>
+   <option value="postgresql">PostgreSQL</option><option value="mysql">MySQL</option>
+   <option value="mongodb">MongoDB</option><option value="databricks">Databricks</option><option value="snowflake">Snowflake</option>
+  </select></label>
+  {(product==='redis'||enterprise)&&
+   <label>{tr('연결 방식')}<select value={mode} onChange={e=>selectMode(e.target.value)}>
+    {Object.entries(modeLabels(product)).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+   </select></label>}
+  </div>
+  {(product==='redis'||enterprise)&&<>
+   <p className="micro">{mode==='cluster'
+    ?tr(enterprise?'이 DB에 OSS Cluster API가 활성화되어 있어야 합니다. DB 0과 각 노드의 프록시 연결을 검사합니다.':'시작 노드 주소를 입력하세요. DB 0과 모든 기본 노드의 연결을 검사합니다.')
+    :tr(enterprise?'Redis Enterprise의 데이터베이스 엔드포인트로 연결합니다.':'단일 Redis 서버 또는 요청을 라우팅하는 프록시 주소를 입력하세요.')}</p>
+   {enterprise&&<label>{tr('배포 형태')}<select value={p.deployment||'standard'} onChange={e=>{set('deployment',e.target.value);if(e.target.value==='active-active')set('bloom_enabled',false)}}>
+    <option value="standard">Standard</option><option value="active-active">Active-Active</option>
+   </select></label>}
+   <label className="checkbox"><input type="checkbox" checked={p.bloom_enabled??enterprise} disabled={p.deployment==='active-active'} onChange={e=>set('bloom_enabled',e.target.checked)}/>{tr('Bloom 사전 검사 사용')}</label>
+   {p.bloom_enabled&&<p className="micro">{tr('Bloom 명령을 사용할 수 없으면 키 존재 여부를 직접 확인합니다.')}</p>}
+  </>}
+  {product==='mongodb'&&<p className="micro">{tr('mongodb:// 또는 mongodb+srv:// URL을 입력하세요. 인증 정보는 별도 필드에 입력합니다.')}</p>}
+ </section>
 }
 
 export function IngestJobFields({j,set}){

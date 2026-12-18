@@ -12,6 +12,7 @@ class ProfileUpdateTests(unittest.IsolatedAsyncioTestCase):
   self.db.execute('CREATE TABLE objects(kind TEXT,id TEXT,body TEXT,PRIMARY KEY(kind,id))')
   self.redis=AsyncMock()
   self.redis.ping.return_value=True
+  self.redis.cluster.side_effect=wb.redis_errors.ResponseError("This instance has cluster support disabled")
   self.patches=[patch.object(wb,'db',self.db),patch.object(wb,'cipher',Fernet(Fernet.generate_key())),patch.object(wb,'subscriber_tasks',{})]
   for p in self.patches:p.start()
   self.client_factory=self.enterContext(patch.object(wb,'redis_client',return_value=self.redis))
@@ -98,7 +99,7 @@ class ProfileUpdateTests(unittest.IsolatedAsyncioTestCase):
   body=dict(name='Enterprise',url='rediss://enterprise.test:12000/0',product='enterprise',
             username='operator',password='secret',connection_mode='proxy')
   r=await self.client.post('/api/profiles/test',json=body)
-  self.assertEqual(r.json(),{'ok':True})
+  self.assertEqual(r.json(),{'ok':True,'verification':{'mode':'proxy'}})
   self.assertEqual(len(wb.objects('profile')),1)
   self.redis.ping.assert_awaited_once()
   self.redis.reset_mock()
@@ -130,11 +131,99 @@ class ProfileUpdateTests(unittest.IsolatedAsyncioTestCase):
    self.assertIn('65535',r.text)
   self.client_factory.assert_not_called()
 
- async def test_cluster_ping_only_checks_configured_seed(self):
-  body=dict(name='Cluster',url='redis://cluster.test:7000/0',connection_mode='cluster')
-  with patch.object(wb,'node_clients') as nodes:
-   r=await self.client.post('/api/profiles',json=body)
-  self.assertEqual(r.status_code,200,r.text)
-  self.assertTrue(r.json()['cluster'])
-  self.redis.ping.assert_awaited_once()
-  nodes.assert_not_called()
+ def cluster_seed(self, **overrides):
+  self.redis.cluster.side_effect=None
+  self.redis.cluster.return_value={'cluster_state':'ok','cluster_slots_assigned':'16384',**overrides}
+  return dict(name='Cluster',url='redis://cluster.test:7000/0',connection_mode='cluster')
+
+ async def test_cluster_test_and_save_check_all_primaries_for_both_products(self):
+  for product in ('redis','enterprise'):
+   body=self.cluster_seed() | {'product':product}
+   for path in ('/api/profiles/test','/api/profiles'):
+    with self.subTest(product=product,path=path):
+     count=len(wb.objects('profile'))
+     clients=[(str(i),AsyncMock()) for i in range(3)]
+     for _,node in clients:node.ping.return_value=True
+     with patch.object(wb,'node_clients',return_value=clients) as nodes:
+      r=await self.client.post(path,json=body)
+     self.assertEqual(r.status_code,200,r.text)
+     self.assertEqual(r.json()['verification'],{'mode':'cluster','primaries':3,'slots':16384})
+     self.assertTrue(nodes.call_args.args[0]['cluster'])
+     self.redis.cluster.assert_awaited_with('INFO')
+     for _,node in clients:
+      node.ping.assert_awaited_once()
+      node.aclose.assert_awaited_once()
+     if path.endswith('/test'):
+      self.assertEqual(len(wb.objects('profile')),count)
+     else:
+      self.assertTrue(r.json()['cluster'])
+      self.assertNotIn('verification',wb.secret_profile(r.json()['id']))
+
+ async def test_no_cluster_db_other_than_zero(self):
+  for product in ('redis','enterprise'):
+   r=await self.client.post('/api/profiles/test',json={**self.cluster_seed(),'url':'redis://host/1','product':product})
+   self.assertEqual(r.status_code,422)
+   self.assertIn('DB 0',r.text)
+  self.client_factory.assert_not_called()
+
+ async def test_node_failure_does_not_update_profile_or_reveal_addresses(self):
+  before=wb.get('profile','reusable')
+  body=self.cluster_seed()
+  a,b=AsyncMock(),AsyncMock()
+  a.ping.return_value=True
+  b.ping.side_effect=wb.redis_errors.ConnectionError('private endpoint')
+  with patch.object(wb,'node_clients',return_value=[('a',a),('b',b)]):
+   r=await self.client.put('/api/profiles/reusable',json={**body,'password':'private'})
+  self.assertEqual(r.status_code,422)
+  self.assertIn('1/2',r.text)
+  self.assertNotIn('private',r.text)
+  self.assertEqual(wb.get('profile','reusable'),before)
+  for c in (self.redis,a,b):c.aclose.assert_awaited_once()
+
+ async def test_unhealthy_cluster_and_slot_gaps_fail_before_node_connections(self):
+  for info in ({'cluster_state':'fail'},{'cluster_slots_assigned':'16000'}):
+   with patch.object(wb,'node_clients') as nodes:
+    r=await self.client.post('/api/profiles',json=self.cluster_seed(**info))
+   self.assertEqual(r.status_code,422)
+   nodes.assert_not_called()
+  self.assertEqual(len(wb.objects('profile')),1)
+
+ async def test_failed_topology_discovery_rejects_save(self):
+  with patch.object(wb,'node_clients',side_effect=wb.redis_errors.RedisClusterException('sensitive')):
+   r=await self.client.post('/api/profiles',json=self.cluster_seed())
+  self.assertEqual(r.status_code,422)
+  self.assertIn('CLUSTER SLOTS',r.text)
+  self.assertNotIn('sensitive',r.text)
+
+ async def test_product_specific_routing_mismatch(self):
+  for product,hint in [('redis','Select Cluster'),('enterprise','OSS Cluster compatible')]:
+   body=self.cluster_seed() | {'connection_mode':'proxy','product':product}
+   with patch.object(wb,'node_clients') as nodes:
+    r=await self.client.post('/api/profiles/test',json=body,headers={'Accept-Language':'en'})
+   self.assertEqual(r.status_code,422)
+   self.assertIn(hint,r.text)
+   nodes.assert_not_called()
+
+ async def test_cluster_acl_denied_is_not_a_successful_cluster_test(self):
+  body=self.cluster_seed()
+  self.redis.cluster.side_effect=wb.redis_errors.NoPermissionError('sensitive')
+  self.redis.info.side_effect=wb.redis_errors.NoPermissionError('sensitive')
+  r=await self.client.post('/api/profiles/test',json=body)
+  self.assertEqual(r.status_code,422)
+  self.assertIn('ACL',r.text)
+  self.assertNotIn('sensitive',r.text)
+  r=await self.client.post('/api/profiles/test',json={**body,'connection_mode':'proxy'})
+  self.assertTrue(r.json()['verification']['ping_only'])
+  self.redis.info.side_effect=None
+  self.redis.info.return_value={'cluster_enabled':1}
+  r=await self.client.post('/api/profiles',json={**body,'connection_mode':'proxy'})
+  self.assertEqual(r.status_code,422)
+
+ async def test_legacy_modes_are_resolved_by_stored_flag(self):
+  for flag in (True,False):
+   expected='cluster' if flag else 'proxy'
+   p=wb.Profile(name='old',url='redis://old.test:6379',cluster=flag)
+   self.assertEqual(p.connection_mode,expected)
+   old=wb.save_profile({**p.model_dump(),'connection_mode':'legacy'})
+   self.assertEqual(old['connection_mode'],expected)
+   self.assertEqual(wb.secret_profile(old['id'])['connection_mode'],'legacy')

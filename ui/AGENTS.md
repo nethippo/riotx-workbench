@@ -45,7 +45,10 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 
 - Connection-save/delete errors belong inside the connection dialog, above its scrolling body, with focus and a bounded height. Keep drafts after failures, clear stale errors when changing profiles or closing, and show validation messages without echoing submitted credentials. Past CDC history alone must not permanently lock an ordinary connection profile.
 - When creating or editing a Redis or Redis Enterprise profile, the server must receive PONG from its configured endpoint before saving. Show progress and the result in the connection dialog. Keep the original profile and activity subscription on failure.
+- Use Single endpoint (proxy endpoint) and Cluster for Redis Open Source, and Single endpoint and OSS Cluster compatible for Redis Enterprise. Resolve legacy profiles from their stored cluster flag. Test connection and Save connection share the same server checks. Verify DB 0, cluster health, full slot coverage and all primary endpoints before accepting a cluster profile. Clearly indicate a PING-only result when topology is hidden on a single endpoint.
 
 - Comparison badges name the direction in both languages. Default to source-only verification. Inherit the optional target-only key check from the parent, store both directions per run, and retain partial or unsupported checks distinctly. Job form errors stay visible inside the dialog.
 
 - Workbench 2.1 uses the ObsidianUI visual reference for windows and controls. Keep the current Phosphor icons, independent source/target chart colors, semantic status colors, and input-border contrast of at least 3:1. The active theme reference is docs/DESIGN_OBSIDIAN_KO.md.
+
+- DB import loads tables when a connection or SQLite file is selected. Keep database overrides scoped to the job and show why preview is unavailable. Default new keys to `db:<table>:` plus the primary key in declared order. Preserve manual prefixes and existing mappings. Show editable SQL type suggestions and keep untyped saved jobs on their original execution path until the user opts in.

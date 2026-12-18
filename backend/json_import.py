@@ -380,6 +380,11 @@ async def write(path, mode, cfg, profile, directory, status):
     stats = {}
     count = await asyncio.to_thread(stage, path, mode, cfg, staged, stats)
     status(phase="write", records=count, processed=0, **stats)
+    await write_staged(staged, count, cfg, profile, status, path)
+
+
+async def write_staged(staged, count, cfg, profile, status, path=None):
+    """Flush validated keys and literal payloads from the private run directory."""
     dest = client(profile)
     try:
         start = last = time.monotonic()

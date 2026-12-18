@@ -8,11 +8,11 @@ import os
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from typing import Literal
 
 import ijson
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 from . import json_import as ji
 from . import csv_fields
 from .csv_fields import IDENT
@@ -56,6 +56,8 @@ class Config(BaseModel):
     names: list[str] = Field(default_factory=list, max_length=256)
     csv_indexed: bool = False
     csv_types: dict[str, csv_fields.DataType] = Field(default_factory=dict, max_length=256)
+    db_name: str = Field("", max_length=128, pattern=r"^[a-zA-Z0-9_-]*$")
+    db_types: dict[str, csv_fields.DataType] = Field(default_factory=dict, max_length=256)
     namespace: str = ""
     table: str = ""
     start: int | None = None
@@ -91,7 +93,17 @@ class Config(BaseModel):
     json_default: str = Field("", max_length=1024)
     json_fallback: KeyField = Field("", max_length=1024)
 
+    @model_validator(mode="after")
+    def table_prefix(self):
+        if self.table and "prefix" not in self.model_fields_set:
+            self.prefix = f"db:{self.table}:"
+        return self
+
     def validate_mapping(self, mode, saving=True):
+        if self.db_name and mode != "jdbc":
+            raise ValueError("Select a valid source connection.")
+        if self.db_types and (mode not in ("jdbc", "sqlite") or not self.db_types.keys() <= set(self.columns)):
+            raise ValueError("Choose a data type only for selected database values.")
         if mode == "jdbc" and self.table and not self.namespace:
             raise ValueError(DB_ERRORS["schema"])
         if mode == "sqlite" and self.namespace:
@@ -217,7 +229,7 @@ class Config(BaseModel):
         return key
 
 
-def jdbc_url(p):
+def jdbc_url(p, database=""):
     product = p["product"]
     match = re.fullmatch(
         "jdbc:" + product + r"://([a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?/([a-zA-Z0-9_-]+)", p["url"]
@@ -254,30 +266,40 @@ def jdbc_url(p):
         flags = "sslmode=" + ("verify-full" if tls else "disable") + "&connectTimeout=6"
         if ca:
             flags += "&sslrootcert=/certs/" + ca + ".pem"
-    return p["url"] + "?" + flags
+    url = p["url"]
+    if database:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", database):
+            raise ValueError(DB_ERRORS["schema"])
+        url = url.rsplit("/", 1)[0] + "/" + database
+    return url + "?" + flags
 
 
 def db_env(p):
     return {"RIOT_JDBC_USER": p.get("username", "") or "", "RIOT_JDBC_PASS": p.get("password", "") or ""}
 
 
-async def catalog(p, cfg, action="catalog", query=""):
-    env = {
+def catalog_env(p, cfg, action, query):
+    return {
         "LANG": "C.UTF-8",
         "PATH": os.environ["PATH"],
-        "WB_URL": jdbc_url(p),
+        "WB_URL": jdbc_url(p, cfg.db_name),
         "WB_PRODUCT": p["product"],
         "WB_SCHEMA": cfg.namespace,
         "WB_TABLE": cfg.table,
         "WB_ACTION": action,
         "WB_QUERY": query,
+        "WB_FETCH": str(cfg.fetch),
+        "WB_TIMEOUT": str(cfg.timeout),
         "WB_COUNT": "1" if cfg.count_rows else "0",
         **db_env(p),
     }
+
+
+async def catalog(p, cfg, action="catalog", query=""):
     proc = await asyncio.create_subprocess_exec(
         *JAVA,
         "ImportCatalog",
-        env=env,
+        env=catalog_env(p, cfg, action, query),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
@@ -291,11 +313,32 @@ async def catalog(p, cfg, action="catalog", query=""):
             ) from exc
         if "error" in result:
             raise ValueError(DB_ERRORS[result["error"]])
-        return result
+        return describe_columns(result)
     finally:
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
+
+
+def suggested_type(sql_type):
+    kind = (sql_type or "").strip().upper().split("(")[0].strip()
+    if kind in {"BOOL", "BOOLEAN"} or (sql_type or "").strip().upper()=="BIT(1)":
+        return "boolean"
+    if kind in {"INT", "INT2", "INT4", "INT8", "INTEGER", "BIGINT", "SMALLINT", "TINYINT",
+                "MEDIUMINT", "SMALLSERIAL", "SERIAL", "BIGSERIAL"}:
+        return "integer"
+    if kind in {"REAL", "FLOAT", "FLOAT4", "FLOAT8", "DOUBLE", "DOUBLE PRECISION"}:
+        return "number"
+    if kind in {"JSON", "JSONB"}:
+        return "json"
+    # Preserve decimal precision, temporal representations and identifiers.
+    return "string"
+
+
+def describe_columns(meta):
+    if "types" in meta:
+        meta["suggested_types"] = {k: suggested_type(v) for k, v in meta["types"].items()}
+    return meta
 
 
 def select_query(cfg, meta, product):
@@ -324,16 +367,22 @@ def select_query(cfg, meta, product):
     return sql
 
 
-def sqlite_info(path, cfg, execute=False):
+@contextmanager
+def sqlite_readonly(path, timeout):
     with path.open("rb") as f:
         if f.read(16) != b"SQLite format 3\0":
             raise ValueError("Upload a standalone SQLite 3 backup.")
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + timeout
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
         con.execute("PRAGMA trusted_schema=OFF")
         con.execute("PRAGMA query_only=ON")
         con.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
         con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 8 * 1024 * 1024)
+        yield con
+
+
+def sqlite_info(path, cfg, execute=False, *, metadata_only=False):
+    with sqlite_readonly(path, 20) as con:
         tables = [
             r[1]
             for r in con.execute("PRAGMA table_list")
@@ -344,10 +393,13 @@ def sqlite_info(path, cfg, execute=False):
         if cfg.table not in tables:
             raise ValueError(DB_ERRORS["schema"])
         info = list(con.execute("SELECT name,pk,type FROM pragma_table_info(?)", (cfg.table,)))
-        meta = {
+        meta = describe_columns({
             "columns": [r[0] for r in info],
+            "types": {r[0]: r[2] for r in info},
             "keys": [r[0] for r in sorted(info, key=lambda x: x[1]) if r[1]],
-        }
+        })
+        if metadata_only:
+            return meta
         sql = select_query(cfg, meta, "sqlite")
         cur = con.execute(sql)
         fields = [d[0] for d in cur.description]
