@@ -1,4 +1,5 @@
 import {ImportFilePicker} from './ImportFilePicker.jsx';
+import {WorkspaceField} from './WorkspaceField.jsx';
 import {CsvMapping} from './CsvMapping.jsx';
 import {csvDefaults,csvOutputName} from './csvMapping.js';
 import React,{useState,useRef,useLayoutEffect} from 'react';
@@ -73,7 +74,7 @@ function Samples({data}){
   </section>
 }
 
-export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearError}){
+export function ImportWizard({j,initial,s,workspaces,api,act,busy,save,back,labels,clearError}){
   const [job,J]=useState(()=>({name:j.name,workspace:j.workspace,kind:j.kind,source_mode:j.source_mode,
     options_version:'2.0.0',source_id:j.source_id||'',file_id:j.file_id||'',target_id:j.target_id||'',
     import_config:{...defaults,...rowSettings(j.source_mode,initial),...csvDefaults(j.source_mode,initial),...j.import_config},watch_file:!!j.watch_file}));
@@ -202,7 +203,7 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
     {page===0&&<>
       <div className="form-grid">
         <label>{t('작업 이름')}<input value={job.name} onChange={e=>patch({name:e.target.value})}/></label>
-        <label>{t('업무 작업공간')}<input value={job.workspace} onChange={e=>patch({workspace:e.target.value})}/></label>
+        <WorkspaceField names={workspaces} value={job.workspace} onChange={workspace=>patch({workspace})}/>
         <label>{t('작업 유형')}<select value={job.kind} onChange={e=>reset(e.target.value,groups[e.target.value][0])}>
           {Object.keys(groups).map(k=><option key={k} value={k}>{labels[k]}</option>)}</select></label>
         <label>{t('Input source')}<select value={mode} onChange={e=>reset(job.kind,e.target.value)}>

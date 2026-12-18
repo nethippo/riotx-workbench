@@ -1,8 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {comparisonParent} from '../src/navigation.js';
+import {comparisonParent,workspaceNames} from '../src/navigation.js';
 const parent={id:'p',kind:'replicate',workspace:'demo',source_id:'s',target_id:'t',options:{'key-pattern':'*'}};
 const compare={id:'c',kind:'compare',workspace:'demo',source_id:'s',target_id:'t',options:{'key-pattern':'demo:*'}};
+test('workspace choices match sidebar order and collapse repeated job and comparison names',()=>{
+ const jobs=[parent,compare,{workspace:'서울 이전'},{workspace:'Demo'},{workspace:'서울 이전'}];
+ assert.deepEqual(workspaceNames(jobs),['demo','서울 이전','Demo']);
+});
+test('workspaces disappear after the last job is deleted and return when restored',()=>{
+ const jobs=[{workspace:'archived',deleted_at:'2026-12-18'}, {workspace:'   '},{}];
+ assert.deepEqual(workspaceNames([]),[]);
+ assert.deepEqual(workspaceNames(jobs),[]);
+ delete jobs[0].deleted_at;
+ assert.deepEqual(workspaceNames(jobs),['archived']);
+});
 test('legacy comparison nests under unique endpoint pair without changing scope',()=>{
  const jobs=[parent,compare];assert.equal(comparisonParent(compare,jobs),parent);assert.equal(compare.options['key-pattern'],'demo:*');
 });

@@ -1,3 +1,12 @@
+// The sidebar and job forms share the same ordered, case-sensitive workspace names.
+export function workspaceNames(jobs){
+ const names=new Set();
+ for(const job of jobs){
+  if(!job.deleted_at&&job.workspace?.trim())names.add(job.workspace);
+ }
+ return [...names];
+}
+
 // Explicit parent IDs survive later endpoint and workspace changes.
 export function comparisonParent(job,jobs){
  if(job.kind!=='compare')return null;

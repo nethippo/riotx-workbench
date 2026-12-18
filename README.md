@@ -30,6 +30,10 @@ The workspace keeps source and target database key totals visible above the data
 
 ![Replication overview with ObsidianUI-inspired light colors](docs/screenshots/en/01-overview.png)
 
+In **Create a job → Workspaces**, choose an existing workspace or select **＋ Create a new workspace** to enter a name. The current job’s workspace is selected by default. For your first job, enter the name directly. Switching to a file or database import keeps your selection.
+
+![Choosing the existing Inventory workspace for a new job](docs/screenshots/en/11-workspace-picker.png)
+
 ### Comparison results
 
 **Source keys match** reports the selected source keys at the configured QUICK or FULL level. The default result also says **Target-only keys not checked**. Enable **Check for target-only keys** in the parent replication settings to scan the target within the same key scope. The comparison history records the direction and mode used by each run.

@@ -1,6 +1,7 @@
 # Prototype Instructions
 
 ## RIOTX Workbench decisions
+- Offer existing workspace names in sidebar order when creating a job, with the current workspace selected and an option to enter a new name. Keep the selection when switching between regular jobs and guided imports.
 - New CSV jobs use one-based column positions. #2 means the second cell and @2 the literal number 2, independently available for keys and values. Disable invalid header references and offer per-value types with text as the safe default.
 - In Preview & mapping, offer the key prefix and Redis write command before the key template and field selectors.
 - After selecting an existing import file, collapse the picker into the selected filename and a Change file action. Keep the current choice if a change is cancelled.

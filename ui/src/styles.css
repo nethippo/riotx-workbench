@@ -167,6 +167,9 @@ main{min-width:0}
 .modal{width:780px;max-height:92vh;overflow:auto;border:1px solid var(--border);background:var(--panel);padding:26px}
 .modal>header{display:flex;justify-content:space-between;align-items:center}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+.workspace-field{min-width:0}
+.workspace-field select{min-width:0;text-overflow:ellipsis}
+.import-wizard .form-grid:has(.workspace-field label+label){align-items:start}
 .checkbox{flex-direction:row;align-items:center;padding-top:10px}
 .modal-actions{display:flex;justify-content:flex-end;gap:12px;margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
 details{border-top:1px solid var(--line);padding-top:14px;margin-top:8px}
