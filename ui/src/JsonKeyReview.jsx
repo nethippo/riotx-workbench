@@ -5,6 +5,8 @@ import {keyDefaults,isJSON,sameField,fieldLabel,fieldId,fieldForPath,isKeyField}
 const reasons={
   duplicate:'Duplicate input key',missing:'Missing or invalid key field.',
   row_collision:'The row number field already exists. Choose another name.',
+  invalid_integer:'Expected a signed 64-bit integer.',invalid_number:'Expected a finite number.',
+  invalid_boolean:'Expected true, false, yes, no, 1 or 0.',invalid_json:'Expected a JSON object or array.',
   substituted:'Key field replaced',missing_value:'Missing value field',
   nested_value:'Nested values require SET or JSON.SET.',invalid_key:'Invalid key prefix'
 };

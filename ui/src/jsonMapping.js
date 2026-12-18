@@ -1,3 +1,5 @@
+import {csvKeyPart} from './csvMapping.js';
+
 // A path is an array of literal names, so "a.b" and ["a","b"] stay distinct.
 export const keyDefaults = {json_duplicates:'error',json_missing:'error',json_default:'',json_fallback:''};
 export const jsonDefaults = {...keyDefaults,json_document:false, json_whole:false, json_path:[]};
@@ -83,6 +85,7 @@ export function sampleKey(c, data) {
   const row=data?.rows?.[0];
   const number=data?.field_tree?1:data?.row_numbers?.[0]??1;
   const part=k=>{
+    if(c.csv_indexed&&data?.csv_columns)return csvKeyPart(data,k,row);
     const node=treeNode(data,k);
     if(node)return node.example;
     if(!Array.isArray(k)&&number===1&&Object.hasOwn(data?.array_lengths||{},k))return data.array_lengths[k];

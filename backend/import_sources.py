@@ -14,6 +14,8 @@ from typing import Literal
 import ijson
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from . import json_import as ji
+from . import csv_fields
+from .csv_fields import IDENT
 
 JDBC = {"postgresql", "mysql"}
 MODES = {
@@ -29,7 +31,6 @@ MODES = {
 }
 FILES = {"csv", "json", "jsonl", "sqlite", "rdb", "stream_file"}
 JAVA = ["java", "-Xmx192m", "-cp", "/app/reactive-adapter:/opt/riotx/lib/*"]
-IDENT = re.compile(r"[^\W\d]\w{0,127}\Z")
 PREFIX = re.compile(r"[\w.:/-]*\Z")
 DB_ERRORS = {
     "connect": "Database connection failed. Check host, port and database.",
@@ -53,6 +54,8 @@ class Config(BaseModel):
     header: bool = True
     skip: int = Field(0, ge=0, le=1000000)
     names: list[str] = Field(default_factory=list, max_length=256)
+    csv_indexed: bool = False
+    csv_types: dict[str, csv_fields.DataType] = Field(default_factory=dict, max_length=256)
     namespace: str = ""
     table: str = ""
     start: int | None = None
@@ -94,6 +97,7 @@ class Config(BaseModel):
         if mode == "sqlite" and self.namespace:
             raise ValueError(DB_ERRORS["schema"])
         is_json = mode in ("json", "jsonl")
+        csv_fields.validate(self, mode)
         for key in (*self.keys, self.json_fallback):
             if isinstance(key, tuple):
                 if not is_json:
@@ -122,16 +126,22 @@ class Config(BaseModel):
             if self.command == "hset" or self.value:
                 raise ValueError("Nested values require SET or JSON.SET.")
         for group in (self.names, self.keys, self.columns):
+            if self.csv_indexed and group is self.names:
+                continue
             seen = set()
             for name in group:
                 if name in seen:
                     raise ji.field_error("Duplicate mapping field", name)
-                if (not is_json or group is self.names) and not IDENT.fullmatch(name):
+                if (
+                    not self.csv_indexed
+                    and (not is_json or group is self.names)
+                    and not IDENT.fullmatch(name)
+                ):
                     raise ji.field_error(
                         "Use distinct column names with letters, digits or underscores.", name
                     )
                 seen.add(name)
-        for name in (self.table, self.namespace, "" if is_json else self.value):
+        for name in (self.table, self.namespace, "" if is_json or self.csv_indexed else self.value):
             if name and not IDENT.fullmatch(name):
                 raise ji.field_error("Invalid database or column name.", name)
         if not PREFIX.fullmatch(self.prefix) or self.prefix.startswith(("-", "wb:dedup:")):
@@ -170,6 +180,8 @@ class Config(BaseModel):
 
     @property
     def template(self):
+        if self.csv_indexed:
+            raise ValueError("Indexed CSV requires the Workbench file writer.")
         if any(isinstance(k, tuple) for k in self.keys):
             raise ValueError("JSON fields must be written as literal data.")
         return self.prefix + ":".join("#{" + key + "}" for key in self.keys)
@@ -374,6 +386,9 @@ def rows(path, fmt, cfg):
             for _ in range(cfg.skip):
                 next(f, None)
             reader = csv.reader(f, delimiter=cfg.delimiter, strict=True)
+            if cfg.csv_indexed:
+                yield from csv_fields.indexed_rows(reader, cfg)
+                return
             names = next(reader, []) if cfg.header else cfg.names
             if not names or len(set(names)) != len(names) or not all(names):
                 raise ValueError("CSV requires distinct column names.")
@@ -412,6 +427,9 @@ def rows(path, fmt, cfg):
 
 
 def value_problems(cfg, row, json_mode=False):
+    if cfg.csv_indexed:
+        yield from csv_fields.problems(cfg, row)
+        return
     if cfg.row_in_value and cfg.row_field in row:
         yield cfg.row_field, "row_collision"
     if json_mode and (cfg.json_document or cfg.json_whole):
@@ -428,6 +446,7 @@ def check_row(idx, cfg, row, i, json_mode=False):
         raise ValueError(f"Expected JSON objects. · #{i}")
     for name, problem in value_problems(cfg, row, json_mode):
         message = {
+            **csv_fields.ERRORS,
             "missing_value": "Missing value field",
             "nested_value": "Nested values require SET or JSON.SET.",
             "row_collision": "The row number field already exists. Choose another name.",
@@ -469,7 +488,11 @@ def file_rows(path, cfg, fmt, output=None, inspect=False, validate=False):
         raise ValueError("Empty input.")
     columns = list(samples[0])
     extra = {}
-    if json_mode and inspect:
+    if cfg.csv_indexed:
+        columns = [f"#{col['index']}" for col in samples[0].columns]
+        if not inspect and not output:
+            extra["csv_columns"] = csv_fields.preview(samples)
+    elif json_mode and inspect:
         extra["array_key"] = array_key
     elif json_mode and not output:
         columns = list(dict.fromkeys(k for row in samples for k in row))

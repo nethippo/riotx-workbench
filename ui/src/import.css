@@ -86,3 +86,23 @@
 .input-file-picker :is(input,select,.form-grid,label){min-width:0;max-width:100%}
 .input-file-picker .form-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
 .input-file-picker .quiet{justify-self:end;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+
+/* CSV cells use the input column position independently of the output field name. */
+.csv-mapping{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;container-type:inline-size}
+.csv-mapping small{color:var(--muted);line-height:1.45}
+.csv-mapping-list{overflow:auto;max-height:clamp(205px,32dvh,410px);border:1px solid var(--border);border-radius:var(--control-radius)}
+.csv-mapping-row{display:grid;grid-template-columns:minmax(0,1.1fr) repeat(3,minmax(0,1fr));align-items:end;gap:7px 10px;padding:11px}
+.csv-mapping-row+.csv-mapping-row{border-top:1px solid var(--border)}
+.csv-mapping-row label{min-width:0;font-size:12px}
+.csv-mapping-row select{padding:6px 5px;font-size:12px}
+.csv-field-name{display:flex;flex-wrap:wrap;align-self:center;align-items:center;gap:4px 7px;overflow-wrap:anywhere;font-weight:600;font-size:13px}
+.csv-field-name b{color:var(--source);font-family:monospace}
+.csv-field-name small{flex-basis:100%;font-weight:400}
+.csv-field-preview{grid-column:1/-1;display:flex;gap:6px 18px;flex-wrap:wrap;font:12px/1.5 monospace;padding:4px 7px;background:var(--subtle);border-radius:var(--control-radius);overflow-wrap:anywhere}
+.csv-field-preview .warning-note{margin:0}
+@container (max-width:570px){
+ .csv-mapping-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .csv-field-name{grid-column:1/-1}
+ .csv-mapping-row label:last-of-type{grid-column:1/-1}
+}
+@container (max-width:295px){.csv-mapping-row{grid-template-columns:minmax(0,1fr)}}

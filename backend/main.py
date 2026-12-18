@@ -20,6 +20,7 @@ from urllib.parse import urlparse, urlunparse
 
 import httpx
 import redis.asyncio as redis
+from redis import exceptions as redis_errors
 from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
@@ -203,6 +204,11 @@ class Profile(BaseModel):
             self.cluster=False;self.observe=False;self.bloom_enabled=False
         else:
             if p.query:raise ValueError('Redis URL query parameters are not supported')
+            try:
+                if p.port == 0:
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Redis 포트는 1~65535 사이여야 합니다.") from None
             if p.path and not re.fullmatch(r'/\d+',p.path):raise ValueError('DB 번호는 정수여야 합니다')
             if self.connection_mode=='cluster':self.cluster=True
             elif self.connection_mode=='proxy' or self.product=='enterprise':self.cluster=False
@@ -247,10 +253,54 @@ def bind_comparisons():
             put("job", job | {"parent_job_id": parent["id"]})
 
 
-def redis_client(profile):
+def redis_client(profile, *, health_check_interval=15):
     return redis.Redis.from_url(profile["url"], username=profile.get("username") or None,
         password=profile.get("password") or None, decode_responses=True, socket_timeout=3,
-        socket_connect_timeout=3, health_check_interval=15)
+        socket_connect_timeout=3, health_check_interval=health_check_interval)
+
+
+def redis_password(body, old):
+    if body.password is not None:
+        return body.password
+    if not old or not old.get("password"):
+        return ""
+    # Never send a stored secret to a different server during validation.
+    def endpoint(url):
+        parsed = urlparse(url)
+        return parsed.scheme, parsed.hostname, parsed.port or 6379
+
+    if old.get("product", "redis") not in adapters.REDIS or endpoint(old["url"]) != endpoint(body.url):
+        raise HTTPException(422, "Re-enter the password for a changed endpoint.")
+    return old["password"]
+
+
+async def check_redis_ping(profile):
+    """Check only the configured endpoint, including the DB, TLS and ACL settings."""
+    try:
+        async with asyncio.timeout(4):
+            client = redis_client(profile, health_check_interval=0)
+            try:
+                if await client.ping() is not True:
+                    raise HTTPException(422, "Redis PING에 PONG 응답이 없습니다. Redis 주소와 포트를 확인하세요.")
+            finally:
+                await client.aclose()
+    except redis_errors.AuthenticationError:
+        detail = "Redis PING 인증에 실패했습니다. ACL 사용자와 비밀번호를 확인하세요."
+    except redis_errors.NoPermissionError:
+        detail = "Redis PING 권한이 없습니다. ACL에서 PING 명령을 허용하세요."
+    except (TimeoutError, redis_errors.TimeoutError):
+        detail = "Redis PING 응답 시간이 초과됐습니다. 주소와 네트워크를 확인하세요."
+    except (redis_errors.ConnectionError, OSError):
+        if urlparse(profile["url"]).hostname in {"localhost", "127.0.0.1", "::1"}:
+            detail = "Redis PING 연결 실패. Docker에서 localhost는 Workbench 컨테이너입니다. 호스트의 Redis에는 host.docker.internal을 사용해 보세요."
+        else:
+            detail = "Redis PING 연결 실패. Workbench에서 접근할 수 있는 주소인지 확인하고 포트와 TLS 설정을 점검하세요."
+    except (redis_errors.RedisError, ValueError, OverflowError):
+        detail = "Redis PING 실패. Redis 서버 상태와 DB 번호, 연결 설정을 확인하세요."
+    else:
+        return
+    # Driver exceptions may contain addresses or credentials.
+    raise HTTPException(422, detail)
 
 
 async def node_clients(p):
@@ -1199,6 +1249,10 @@ async def checked_catalog(p,cfg,action):
 @app.post('/api/profiles/test')
 async def test_profile(body:Profile,ident:str=''):
     p=body.model_dump()
+    if body.product in adapters.REDIS:
+        p["password"] = redis_password(body, secret_profile(ident) if ident else None)
+        await check_redis_ping(p)
+        return {"ok": True}
     if ident and body.password is None:
         old=secret_profile(ident)
         if (old['url'],old['product'])!=(p['url'],p['product']):
@@ -1367,7 +1421,8 @@ async def execute_import(run):
 
 @app.post("/api/profiles")
 async def create_profile(body: Profile):
-    if body.product in sources.JDBC: await test_profile(body)
+    if body.product in sources.JDBC or body.product in adapters.REDIS:
+        await test_profile(body)
     return save_profile(body.model_dump() | {"password": body.password or ""})
 
 
@@ -1378,13 +1433,19 @@ async def update_profile(ident: str, body: Profile):
     if body.product in sources.JDBC: await test_profile(body,ident)
     if old.get('product') in sources.JDBC and body.product!=old['product'] and body.password is None:
         raise HTTPException(422,'Re-enter the password for a changed endpoint.')
-    if body.password is None:
+    if body.product in adapters.REDIS:
+        p["password"] = redis_password(body, old)
+        await check_redis_ping(p)
+        if secret_profile(ident) != old:
+            raise HTTPException(409, "검사 중 연결 설정이 변경됐습니다. 연결을 다시 선택하세요.")
+    elif body.password is None:
         p["password"] = old.get("password", "")
+    saved = save_profile(p)
     task = subscriber_tasks.pop(ident, None)
     if task:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-    return save_profile(p)
+    return saved
 
 
 @app.delete("/api/profiles/{ident}")

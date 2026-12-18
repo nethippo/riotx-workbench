@@ -74,7 +74,9 @@ def scan(path, mode, cfg, *, masked=True, export=None):
                 candidates = dict.fromkeys(
                     k
                     for k in row
-                    if k.strip() and not k.startswith("$") and (json_mode or src.IDENT.fullmatch(k))
+                    if k.strip()
+                    and not k.startswith("$")
+                    and (k.startswith("#") if cfg.csv_indexed else json_mode or src.IDENT.fullmatch(k))
                 )
                 if json_mode:
                     # Do not recommend a fixed array index as a record identifier.

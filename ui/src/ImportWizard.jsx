@@ -1,4 +1,6 @@
 import {ImportFilePicker} from './ImportFilePicker.jsx';
+import {CsvMapping} from './CsvMapping.jsx';
+import {csvDefaults,csvOutputName} from './csvMapping.js';
 import React,{useState,useRef,useLayoutEffect} from 'react';
 import {t,message} from './i18n.js';
 import {redisProfile} from './Runtime2.jsx';
@@ -66,7 +68,7 @@ function Samples({data}){
   return <section className="import-sample">
     <small>{t('Preview up to 20 rows')} {data.records!=null&&' · '+data.records.toLocaleString()} {data.truncated&&t(data.root?'Large values summarized':'Large sample omitted')}</small>
     {data.databases&&<p>{Object.entries(data.databases).map(([id,n])=>'DB '+id+' · '+n).join(' / ')}</p>}
-    {cols.length>0&&<div tabIndex={0}><table><thead><tr>{data.row_numbers&&<th>{t('Row number')}</th>}{cols.map(k=><th key={k}>{k}</th>)}</tr></thead>
+    {cols.length>0&&<div tabIndex={0}><table><thead><tr>{data.row_numbers&&<th>{t('Row number')}</th>}{cols.map(k=><th key={k}>{k}{data.csv_columns&&' · '+csvOutputName(data,k)}</th>)}</tr></thead>
       <tbody>{data.rows.map((r,i)=><tr key={i}>{data.row_numbers&&<td>{data.row_numbers[i]}</td>}{cols.map(k=><td key={k}>{typeof r[k]==='string'?r[k]:JSON.stringify(r[k])}</td>)}</tr>)}</tbody></table></div>}
   </section>
 }
@@ -74,7 +76,7 @@ function Samples({data}){
 export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearError}){
   const [job,J]=useState(()=>({name:j.name,workspace:j.workspace,kind:j.kind,source_mode:j.source_mode,
     options_version:'2.0.0',source_id:j.source_id||'',file_id:j.file_id||'',target_id:j.target_id||'',
-    import_config:{...defaults,...rowSettings(j.source_mode,initial),...j.import_config},watch_file:!!j.watch_file}));
+    import_config:{...defaults,...rowSettings(j.source_mode,initial),...csvDefaults(j.source_mode,initial),...j.import_config},watch_file:!!j.watch_file}));
   const [page,step]=useState(0),[data,sample]=useState(null),[tables,catalog]=useState([]),[newDb,addDb]=useState(false);
   const [names,rename]=useState((job.import_config.names||[]).join(', '));
   const [jsonRoot,setRoot]=useState(null);
@@ -82,6 +84,7 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
   useLayoutEffect(()=>{const body=wizard.current?.closest('.modal-body');if(body)body.scrollTop=0},[page]);
   const mode=job.source_mode,c=job.import_config,record=recordModes.includes(mode),file=hasInput(job);
   const jsonInput=isJSON(mode),fileRecord=supportsRows(mode);
+  const indexed=mode==='csv'&&c.csv_indexed;
   const whole=jsonInput&&(c.json_document||c.json_whole);
   const arrayDocument=c.json_document&&jsonRoot?.root==='array';
   const [fixedKey,setFixedKey]=useState(()=>c.json_document&&!c.keys.length&&!c.row_in_key);
@@ -92,6 +95,10 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
   const patch=changes=>{clearError();J(old=>({...old,...changes}))};
   const config=changes=>{clearError();J(old=>{
     const next={...old,import_config:{...old.import_config,...changes}};
+    if(mode==='csv'&&['csv_indexed','names','header','delimiter','skip','encoding'].some(k=>k in changes)){
+      Object.assign(next.import_config,{keys:[],columns:[],value:'',csv_types:{},allow_update:false});
+    }
+    if('csv_types' in changes)next.import_config.allow_update=false;
     if(fileRecord&&['keys','row_in_key','row_in_value','row_field','prefix','columns','value'].some(k=>k in changes)){
       next.import_config.allow_update=false;
     }
@@ -104,14 +111,14 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
     if(!autoAllowed(next))next.watch_file=false;return next;
   })};
   const reset=(kind,source_mode)=>{setRoot(null);sample(null);catalog([]);addDb(false);rename('');
-    patch({kind,source_mode,source_id:'',file_id:'',watch_file:false,import_config:{...defaults,...rowSettings(source_mode),datatype:source_mode==='redis'?'string':''}})};
+    patch({kind,source_mode,source_id:'',file_id:'',watch_file:false,import_config:{...defaults,...rowSettings(source_mode),...csvDefaults(source_mode),datatype:source_mode==='redis'?'string':''}})};
   const choose=(key,id)=>{setRoot(null);catalog([]);sample(null);addDb(false);patch({[key]:id,
-    import_config:{...c,...jsonDefaults,row_in_value:false,row_field:'row',namespace:'',table:'',columns:[],keys:[],value:'',allow_update:false}})};
+    import_config:{...c,...jsonDefaults,...csvDefaults(mode),row_in_value:false,row_field:'row',namespace:'',table:'',columns:[],keys:[],value:'',allow_update:false}})};
   const text=(k,label,placeholder='')=><label>{t(label)}<input value={c[k]} placeholder={placeholder} onChange={e=>config({[k]:e.target.value})}/></label>;
   const number=(k,label,min=0)=><label>{t(label)}<input type="number" min={min} value={c[k]??''} onChange={e=>config({[k]:e.target.value===''?null:Number(e.target.value)})}/></label>;
   const toggle=(k,label)=><label className="checkbox"><input type="checkbox" checked={!!c[k]} onChange={e=>config({[k]:e.target.checked})}/>{t(label)}</label>;
   const select=(k,label,choices)=><label>{t(label)}<select value={c[k]} onChange={e=>config({[k]:e.target.value,...(k==='command'?{value:'',allow_update:false}:{})})}>
-    {choices.map(([v,l])=><option key={v} value={v}>{k==='value'&&v?v:t(l)}</option>)}</select></label>;
+    {choices.map(([v,l])=><option key={v} value={v}>{k==='value'&&v?l:t(l)}</option>)}</select></label>;
   const sourceChoices=s.profiles.filter(p=>mode==='jdbc'?isDb(p):redisProfile(p));
   const loadTables=()=>act(async()=>{
     const v=mode==='jdbc'?await api('/profiles/'+job.source_id+'/catalog'):
@@ -119,7 +126,7 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
     catalog(v.tables);
   });
   const filePreview=path=>api('/imports/preview',{...job,import_config:{...c,...jsonDefaults,...rowDefaults,
-    json_path:path,keys:[],columns:[],value:'',allow_update:false}},'POST');
+    json_path:path,keys:[],columns:[],csv_types:{},value:'',allow_update:false}},'POST');
   const recommend=(root,preview,scope)=>{
     const mapping=suggestedMapping(root,preview,scope,fixed?'record:':c.prefix,c.row_in_key);
     // SET remains valid when the tree switches from a document to its array items.
@@ -151,7 +158,9 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
     const v=mode==='csv'?await filePreview([]):await api('/imports/preview',job,'POST');
     if(v.tables){catalog(v.tables);return}
     if(mode==='rdb'&&v.databases&&!(c.database in v.databases)){sample(v);throw Error(t('Selected logical database is empty or missing.')+' '+Object.keys(v.databases).join(', '))}
-    if(record){
+    if(indexed){
+      if(!c.columns.length&&!c.row_in_value&&v.columns.length<=256)config({columns:v.columns});
+    }else if(record){
       const cols=v.columns||[];
       const keys=c.keys.length||c.row_in_key?c.keys:v.keys?.length?v.keys:cols.includes('id')?['id']:cols.slice(0,1);
       const other=cols.filter(k=>!keys.includes(k));
@@ -223,7 +232,9 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
       {(mode==='csv'||mode==='stream_file'&&c.stream_format==='csv')&&<>
         <div className="form-grid">{select('encoding','Encoding',[['utf-8-sig','UTF-8'],['cp949','CP949'],['latin-1','Latin-1']])}
           {select('delimiter','Delimiter',[[',',','],[';',';'],['\t','Tab'],['|','|']])}{number('skip','Skip lines')}{toggle('header','First row contains column names')}</div>
-        {!c.header&&<label>{t('Columns separated by commas')}<input value={names} onChange={e=>{rename(e.target.value);config({names:split(e.target.value)})}}/></label>}</>}
+        {mode==='csv'&&initial&&!initial.import_config?.csv_indexed&&toggle('csv_indexed','Use column positions and types')}
+        {!c.header&&<label>{t('Columns separated by commas')}<input value={names} placeholder={indexed?t('Optional'):''} onChange={e=>{rename(e.target.value);config({names:split(e.target.value)})}}/>
+          {indexed&&<small>{t('Leave blank to generate column names by position.')}</small>}</label>}</>}
     </>}
     {page===1&&<>
       {mode==='json'&&jsonRoot&&<div className="json-scope">
@@ -267,7 +278,7 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
           <div className="form-grid">
             <label className="checkbox"><input type="checkbox" checked={c.row_in_key} onChange={e=>rowKey(e.target.checked)}/>{t('Append row number to key')}</label>
             <label className="checkbox"><input type="checkbox" checked={c.row_in_value} disabled={arrayDocument}
-              onChange={e=>config({row_in_value:e.target.checked,...(e.target.checked?{row_field:availableRowField(data.columns,c.row_field||'row')}:{})})}/>{t('Include row number in value')}</label>
+              onChange={e=>config({row_in_value:e.target.checked,...(e.target.checked?{row_field:availableRowField(indexed?data.csv_columns.flatMap(f=>[f.name,f.field,f.number_field]):data.columns,c.row_field||'row')}:{})})}/>{t('Include row number in value')}</label>
           </div>
           {c.row_in_value&&<label>{t('Row number field name')}<input maxLength={128} value={c.row_field} onChange={e=>config({row_field:e.target.value})}/></label>}
           {review.data?.issues.some(x=>x.reason==='row_collision')&&<small role="alert" className="warning-note">{t('The row number field already exists. Choose another name.')}</small>}
@@ -275,14 +286,15 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
           {c.row_in_value&&c.command==='set'&&c.value&&<small>{t('SET stores the selected field and row number as a JSON object.')}</small>}
           {(c.row_in_key||c.row_in_value)&&<small>{t('Numbering starts at 1 for each import. Changing record order changes row numbers.')}</small>}
         </section>}
-        {!fixed&&!arrayDocument&&(!jsonInput||!data.field_tree?.length||!whole)&&<div className="import-fields">
+        {indexed&&<CsvMapping data={data} cfg={c} config={config}/>}
+        {!indexed&&!fixed&&!arrayDocument&&(!jsonInput||!data.field_tree?.length||!whole)&&<div className="import-fields">
           {(!jsonInput||!data.field_tree?.length)&&fields('keys','Key fields')}{!whole&&fields('columns','Value fields')}</div>}
         {jsonInput&&c.keys.some(k=>isArrayField(data,k))&&
           <small>{t('Array key fields use the number of items. Equal counts can produce duplicate keys.')}</small>}
-        {c.command==='set'&&!whole&&select('value','String value',[['','Whole record'],...c.columns.map(k=>[k,k])])}
+        {c.command==='set'&&!whole&&select('value','String value',[['',indexed?'Selected values':'Whole record'],...c.columns.map(k=>[k,indexed?k+' · '+csvOutputName(data,k):k])])}
         <code>{c.command.toUpperCase()} {key}</code>
         {fileRecord&&<JsonKeyReview review={review} cfg={c} config={config} data={data} act={act} mode={mode} fixed={fixed}/>}
-        {c.command!=='hset'&&!c.value&&!whole&&<small>{t(c.keys.some(Array.isArray)?
+        {!indexed&&c.command!=='hset'&&!c.value&&!whole&&<small>{t(c.keys.some(Array.isArray)?
           'Select the parent in Value fields to include its nested data.':'Whole record includes the key fields.')}</small>}</>}
       {mode==='redis'&&<>{text('prefix','Key prefix')}<p className="micro">{t('Text keys only. Use Redis replication to preserve expiry and other data types.')}</p></>}
       {mode==='redis_stream'&&<div className="form-grid">{text('prefix','Key prefix')}<label>{t('Key fields')}<input value={c.keys.join(',')} onChange={e=>config({keys:split(e.target.value)})}/></label></div>}

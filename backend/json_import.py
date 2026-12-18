@@ -283,6 +283,8 @@ def compact_sample(row):
 
 
 def literal_writer(mode, cfg, source=None):
+    if mode == "csv" and cfg.csv_indexed:
+        return True
     # Row metadata is derived from the record position, never injected into
     # RIOTX's field expression language or mixed into the original input.
     if mode in ("csv", "json", "jsonl") and (cfg.row_in_key or cfg.row_in_value):
@@ -306,6 +308,10 @@ def encode(value):
 
 
 def payload_for_row(cfg, row, number):
+    if cfg.csv_indexed:
+        from .csv_fields import payload
+
+        return payload(cfg, row, number)
     if cfg.json_document and not cfg.row_in_value:
         # Write the immutable document's original bytes, including whitespace.
         return None

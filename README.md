@@ -12,6 +12,7 @@ Choose **New job** and select File, DB, Redis or Stream import. Preview up to 20
 
 - CSV, JSON, JSON Lines and SQLite backups use uploaded files or a mounted input directory.
 - New CSV, JSON and JSON Lines jobs start with `record:{row}` in **Preview & mapping**. The first record gets `record:1`. Select `id` for `record:{id}:{row}` or turn off **Append row number to key** to use a stable field alone. **Include row number in value** is optional and lets you name the field. Numbering restarts at 1 for each import. Use a separate prefix for each dataset to prevent collisions. Existing jobs keep their mappings.
+- **CSV column mapping** numbers columns from 1. Select the second cell with `#2`, the number 2 with `@2`, or both for keys and values. A header with spaces can be preserved by selecting its position. Values default to text. Preview suggested integer, decimal, boolean or JSON conversions and check all rows before writing.
 - **JSON input scope** can store an entire document under one key, map selected fields or split an array of objects into individual keys. Field names such as `$schema` and `bom-ref` are preserved. Use `JSON.SET` for nested JSON or choose `SET` in whole-document mode with the row value option off to preserve the exact source bytes.
 - In **JSON field tree**, expand objects or search by path. Choose `$.customer.region` and `$.customer.id` for a key such as `orders:kr:101:1` with the `orders:` prefix and row numbers enabled. Use the arrows to reorder fields. **Import each item** switches to per-item keys for an array of objects. A selected file collapses to its name and **Change file**.
 - **Full input check** scans all CSV, JSON or JSON Lines records for missing and duplicate keys. Review verified suggestions and export issues to CSV. The default stops before writing. For JSON and JSON Lines, you can keep the first or last duplicate and use a default or fallback field for missing key parts.
@@ -50,6 +51,12 @@ Select a job and open **Global settings → Notifications and input settings** t
 ![Connection profiles and profile deletion options](docs/screenshots/en/06-connections.png)
 
 ![Connection settings and field focus in dark mode](docs/screenshots/en/09-connections-dark.png)
+
+**Save connection** sends a Redis `PING` from Workbench to the configured Redis or Redis Enterprise endpoint. Workbench saves the profile only after receiving `PONG`. If the check fails, the dialog shows the error and the previous profile and activity subscription stay in place. Re-enter any saved password when changing the host, port, or TLS mode.
+
+In Docker, `localhost` points to the Workbench container. For Redis published on the host at port 6379, try `redis://host.docker.internal:6379/0` if your runtime supports it. PING checks one endpoint. Verify access to other cluster nodes and replication read/write permissions separately.
+
+![Redis PING error for localhost in a Docker deployment](docs/screenshots/en/10-connection-ping.png)
 
 ### Global settings and dark mode
 

@@ -3,7 +3,7 @@ import {ArrowDown,ArrowUp,CaretRight,X} from '@phosphor-icons/react';
 import {t} from './i18n.js';
 import {fieldBranches,fieldForPath,fieldId,fieldLabel,isKeyField,moveField,scopeLabel} from './jsonMapping.js';
 
-function KeyOrder({keys,change}){
+export function KeyOrder({keys,change}){
   if(!keys.length)return null;
   return <ol className="json-key-order" aria-label={t('Key field order')}>
     {keys.map((key,i)=>{

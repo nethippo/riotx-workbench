@@ -106,7 +106,11 @@ async def preview(mode, cfg, path=None, profile=None, mask=True, inspect=False, 
             data = await asyncio.to_thread(src.file_rows, path, cfg, mode, None, inspect, validate)
         if (cfg.keys or cfg.row_in_key) and data.get("rows"):
             json_mode = mode in ("json", "jsonl")
-            data["examples"] = [cfg.key(r, i, json_mode=json_mode) for i, r in enumerate(data["rows"], 1)]
+            data["examples"] = [
+                cfg.key(r, i, json_mode=json_mode) for i, r in enumerate(data["rows"], 1)
+            ]
+        if cfg.csv_indexed:
+            data["rows"] = [{k: row[k] for k in data["columns"]} for row in data["rows"]]
         return data
     except FORMAT_ERRORS as exc:
         raise ValueError(INVALID) from exc
@@ -115,6 +119,8 @@ async def preview(mode, cfg, path=None, profile=None, mask=True, inspect=False, 
 def native_args(job, cfg, profile, target, file_path=None, query=None, normalized=None):
     mode = job["source_mode"]
     if json_import.literal_writer(mode, cfg, job.get("file_source")):
+        if cfg.csv_indexed:
+            raise ValueError("Indexed CSV requires the Workbench file writer.")
         if cfg.row_in_key or cfg.row_in_value:
             raise ValueError("Row number templates require the Workbench file writer.")
         raise ValueError("JSON fields must be written as literal data.")

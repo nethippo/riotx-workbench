@@ -1,6 +1,7 @@
 # Prototype Instructions
 
 ## RIOTX Workbench decisions
+- New CSV jobs use one-based column positions. #2 means the second cell and @2 the literal number 2, independently available for keys and values. Disable invalid header references and offer per-value types with text as the safe default.
 - In Preview & mapping, offer the key prefix and Redis write command before the key template and field selectors.
 - After selecting an existing import file, collapse the picker into the selected filename and a Change file action. Keep the current choice if a change is cancelled.
 - In JSON and JSON Lines imports, show a searchable field tree and let users order nested fields as Redis key components. Preserve literal field names separately from structured paths.
@@ -42,6 +43,7 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 - As of 2026-12-05 the repository's default README.md is English, with README-ko.md for Korean and prominent reciprocal language links. Refresh language-matched screenshots using isolated real fixtures whenever comparison wording or UI changes.
 
 - Connection-save/delete errors belong inside the connection dialog, above its scrolling body, with focus and a bounded height. Keep drafts after failures, clear stale errors when changing profiles or closing, and show validation messages without echoing submitted credentials. Past CDC history alone must not permanently lock an ordinary connection profile.
+- When creating or editing a Redis or Redis Enterprise profile, the server must receive PONG from its configured endpoint before saving. Show progress and the result in the connection dialog. Keep the original profile and activity subscription on failure.
 
 - Comparison badges name the direction in both languages. Default to source-only verification. Inherit the optional target-only key check from the parent, store both directions per run, and retain partial or unsupported checks distinctly. Job form errors stay visible inside the dialog.
 
