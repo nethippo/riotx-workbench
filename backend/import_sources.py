@@ -12,7 +12,7 @@ from contextlib import closing
 from typing import Literal
 
 import ijson
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 from . import json_import as ji
 
 JDBC = {"postgresql", "mysql"}
@@ -41,6 +41,11 @@ DB_ERRORS = {
 }
 
 
+# Plain strings always denote literal top-level names. Nested selectors are
+# ordered JSON arrays of object names and zero-based array indices.
+KeyField = str | tuple[StrictStr | StrictInt, ...]
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
     delimiter: Literal[",", ";", "\t", "|"] = ","
@@ -54,8 +59,12 @@ class Config(BaseModel):
     end: int | None = None
     count_rows: bool = False
     columns: list[str] = Field(default_factory=list, max_length=256)
-    keys: list[str] = Field(default_factory=list, max_length=20)
+    keys: list[KeyField] = Field(default_factory=list, max_length=20)
     prefix: str = Field("record:", max_length=150)
+    # Existing mappings keep field-based keys. The wizard enables row keys on new files.
+    row_in_key: bool = False
+    row_in_value: bool = False
+    row_field: str = Field("row", max_length=128)
     value: str = ""
     command: Literal["hset", "set", "json.set"] = "hset"
     fetch: int = Field(500, ge=1, le=10000)
@@ -74,6 +83,10 @@ class Config(BaseModel):
     json_document: bool = False
     json_whole: bool = False
     json_path: list[str] = Field(default_factory=list, max_length=16)
+    json_duplicates: Literal["error", "skip", "overwrite"] = "error"
+    json_missing: Literal["error", "default", "fallback"] = "error"
+    json_default: str = Field("", max_length=1024)
+    json_fallback: KeyField = Field("", max_length=1024)
 
     def validate_mapping(self, mode, saving=True):
         if mode == "jdbc" and self.table and not self.namespace:
@@ -81,6 +94,26 @@ class Config(BaseModel):
         if mode == "sqlite" and self.namespace:
             raise ValueError(DB_ERRORS["schema"])
         is_json = mode in ("json", "jsonl")
+        for key in (*self.keys, self.json_fallback):
+            if isinstance(key, tuple):
+                if not is_json:
+                    raise ValueError("Select JSON input for this mapping.")
+                ji.validate_path(key)
+        if (self.row_in_key or self.row_in_value) and mode not in ("csv", "json", "jsonl"):
+            raise ValueError("Row numbers require CSV, JSON or JSON Lines input.")
+        if self.row_in_value and not IDENT.fullmatch(self.row_field):
+            raise ValueError("Enter a valid row number field name.")
+        if not is_json and (
+            self.json_duplicates != "error"
+            or self.json_missing != "error"
+            or self.json_default
+            or self.json_fallback
+        ):
+            raise ValueError("Select JSON input for this mapping.")
+        if self.json_missing == "default" and not self.json_default.strip():
+            raise ValueError("Enter a non-empty replacement for missing key fields.")
+        if self.json_missing == "fallback" and not self.json_fallback:
+            raise ValueError("Select a fallback key field.")
         if (self.json_document or self.json_path) and mode != "json" or self.json_whole and not is_json:
             raise ValueError("Select JSON input for this mapping.")
         if self.json_document and self.json_path:
@@ -126,10 +159,10 @@ class Config(BaseModel):
         if mode == "redis_stream" and not self.stream:
             raise ValueError("Enter the stream key.")
         if mode not in ("stream_file", "redis", "redis_stream", "rdb"):
-            if self.json_document and not self.keys and not self.prefix:
+            if self.json_document and not self.keys and not self.row_in_key and not self.prefix:
                 raise ValueError("Enter a Redis key for this document.")
-            if (not self.keys and not self.json_document) or (
-                not self.columns and not (self.json_document or self.json_whole)
+            if (not self.keys and not self.json_document and not self.row_in_key) or (
+                not self.columns and not (self.json_document or self.json_whole or self.row_in_value)
             ):
                 raise ValueError("Select key and value fields.")
             if not self.allow_update:
@@ -137,20 +170,38 @@ class Config(BaseModel):
 
     @property
     def template(self):
+        if any(isinstance(k, tuple) for k in self.keys):
+            raise ValueError("JSON fields must be written as literal data.")
         return self.prefix + ":".join("#{" + key + "}" for key in self.keys)
 
-    def key(self, row, index=None, *, json_mode=False):
+    def resolve_key(self, row, index=None, *, json_mode=False):
         parts = []
+        missing = []
         for name in self.keys:
-            value = row.get(name)
-            if json_mode and isinstance(value, list):
-                value = len(value)
-            if isinstance(value, bool) or not isinstance(value, (int, str)) or not str(value).strip():
-                raise ji.field_error("Missing or invalid key field.", name, index)
-            parts.append(str(value))
+            value = ji.key_part(ji.lookup(row, name), arrays=json_mode)
+            if value is None:
+                missing.append(ji.field_label(name))
+                if json_mode and self.json_missing == "default":
+                    value = ji.key_part(self.json_default)
+                elif json_mode and self.json_missing == "fallback":
+                    value = ji.key_part(ji.lookup(row, self.json_fallback), arrays=True)
+            if value is not None:
+                parts.append(value)
+        if len(parts) != len(self.keys):
+            return None, missing
+        if self.row_in_key:
+            if not isinstance(index, int) or index < 1:
+                raise ValueError("Missing input row number.")
+            parts.append(str(index))
         key = self.prefix + ":".join(parts)
         if key.startswith("wb:dedup:") or len(key.encode()) > 4096:
             raise ValueError("Invalid key prefix")
+        return key, missing
+
+    def key(self, row, index=None, *, json_mode=False):
+        key, missing = self.resolve_key(row, index, json_mode=json_mode)
+        if key is None:
+            raise ji.field_error("Missing or invalid key field.", missing[0], index)
         return key
 
 
@@ -337,7 +388,9 @@ def rows(path, fmt, cfg):
         doc = ji.read_document(path)
         if not isinstance(doc, (dict, list)):
             raise ValueError("Expected JSON objects.")
-        # A root array has no selectable key fields. Its fixed key is the prefix.
+        if isinstance(doc, list) and cfg.row_in_value:
+            raise ValueError("Select top-level records to add a row field to an array.")
+        # Whole arrays have no selectable fields. Their key is fixed or uses row 1.
         yield doc if isinstance(doc, dict) else {}
         return
     with path.open("rb") as f:
@@ -358,19 +411,34 @@ def rows(path, fmt, cfg):
             yield from json_records(f)
 
 
+def value_problems(cfg, row, json_mode=False):
+    if cfg.row_in_value and cfg.row_field in row:
+        yield cfg.row_field, "row_collision"
+    if json_mode and (cfg.json_document or cfg.json_whole):
+        return
+    for name in cfg.columns:
+        if name not in row:
+            yield name, "missing_value"
+        elif cfg.command == "hset" and isinstance(row[name], (dict, list)):
+            yield name, "nested_value"
+
+
 def check_row(idx, cfg, row, i, json_mode=False):
     if not isinstance(row, dict):
         raise ValueError(f"Expected JSON objects. · #{i}")
-    if not (json_mode and (cfg.json_document or cfg.json_whole)):
-        for name in cfg.columns:
-            if name not in row:
-                raise ji.field_error("Missing value field", name, i)
-            if cfg.command == "hset" and isinstance(row[name], (dict, list)):
-                raise ji.field_error("Nested values require SET or JSON.SET.", name, i)
+    for name, problem in value_problems(cfg, row, json_mode):
+        message = {
+            "missing_value": "Missing value field",
+            "nested_value": "Nested values require SET or JSON.SET.",
+            "row_collision": "The row number field already exists. Choose another name.",
+        }[problem]
+        raise ji.field_error(message, name, i)
     key = cfg.key(row, i, json_mode=json_mode)
     try:
         idx.execute("INSERT INTO seen VALUES (?)", (key,))
     except sqlite3.IntegrityError as exc:
+        if json_mode and cfg.json_duplicates != "error":
+            return None if cfg.json_duplicates == "skip" else key
         raise ValueError(f"Duplicate input key · {i}") from exc
     return key
 
@@ -387,19 +455,15 @@ def file_rows(path, cfg, fmt, output=None, inspect=False, validate=False):
                 raise ValueError("Expected JSON objects.")
             # The native template interpolates raw values. Detect arrays even past the preview.
             if inspect and json_mode and not array_key:
-                array_key = any(isinstance(row.get(k), list) for k in cfg.keys)
+                array_key = any(isinstance(ji.lookup(row, k), list) for k in cfg.keys)
             if output or validate:
                 check_row(idx, cfg, row, count, json_mode)
             if output:
-                payload = (
-                    row
-                    if cfg.json_whole or cfg.json_document
-                    else {k: row[k] for k in dict.fromkeys(cfg.keys + cfg.columns)}
-                )
+                payload = row if cfg.json_whole or cfg.json_document else ji.project(row, cfg)
                 output.write(json.dumps(payload, ensure_ascii=False, allow_nan=False) + "\n")
             if count <= 20:
                 samples.append(row)
-            if count == 20 and not inspect and not output:
+            if count == 20 and not inspect and not output and not validate:
                 break
     if not count:
         raise ValueError("Empty input.")
@@ -415,5 +479,5 @@ def file_rows(path, cfg, fmt, output=None, inspect=False, validate=False):
         "rows": samples,
         "columns": columns,
         "keys": [],
-        "records": count if inspect or output else None,
+        "records": count if inspect or output or validate else None,
     }

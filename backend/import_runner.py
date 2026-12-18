@@ -104,7 +104,7 @@ async def preview(mode, cfg, path=None, profile=None, mask=True, inspect=False, 
                 await c.aclose()
         else:
             data = await asyncio.to_thread(src.file_rows, path, cfg, mode, None, inspect, validate)
-        if cfg.keys and data.get("rows"):
+        if (cfg.keys or cfg.row_in_key) and data.get("rows"):
             json_mode = mode in ("json", "jsonl")
             data["examples"] = [cfg.key(r, i, json_mode=json_mode) for i, r in enumerate(data["rows"], 1)]
         return data
@@ -115,6 +115,8 @@ async def preview(mode, cfg, path=None, profile=None, mask=True, inspect=False, 
 def native_args(job, cfg, profile, target, file_path=None, query=None, normalized=None):
     mode = job["source_mode"]
     if json_import.literal_writer(mode, cfg, job.get("file_source")):
+        if cfg.row_in_key or cfg.row_in_value:
+            raise ValueError("Row number templates require the Workbench file writer.")
         raise ValueError("JSON fields must be written as literal data.")
     args = ["riotx", job["kind"], "--progress=LOG", "--batch=" + str(cfg.batch), "--threads=1"]
     env = {k: v for k, v in os.environ.items() if k in {"PATH", "HOME", "JAVA_HOME", "LANG", "TZ"}}
@@ -244,7 +246,7 @@ async def run(job, source, target, directory, audit, status, log):
     status(phase="read")
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         if json_import.literal_writer(mode, cfg, job.get("file_source")):
-            log("Workbench · JSON")
+            log("Workbench · CSV" if mode == "csv" else "Workbench · JSON")
             await json_import.write(path, mode, cfg, target, Path(tmp), status)
             return
         normalized = Path(tmp) / "records.jsonl"

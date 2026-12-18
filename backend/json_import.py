@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import time
+from collections import deque
 from contextlib import closing
 
 import ijson
@@ -12,10 +13,59 @@ from redis.exceptions import RedisError
 
 from .ingest import client
 
+MAX_PATH_DEPTH = 32
+TREE_LIMIT = 1024
+TREE_BYTES = 256 * 1024
+ARRAY_SAMPLE = 3
+
+
+def validate_path(path):
+    if (
+        not 2 <= len(path) <= MAX_PATH_DEPTH
+        or not isinstance(path[0], str)
+        or any(isinstance(part, int) and part < 0 for part in path)
+    ):
+        raise ValueError("Invalid nested JSON field path.")
+
+
+def field_label(field):
+    if isinstance(field, str):
+        if not any(ch in field for ch in ".[]"):
+            return field
+        field = (field,)
+    return "$" + "".join(
+        "." + part
+        if isinstance(part, str) and re.fullmatch(r"[A-Za-z_]\w*", part, re.ASCII)
+        else "[" + json.dumps(part, ensure_ascii=False) + "]"
+        for part in field
+    )
+
+
+def lookup(row, field):
+    if isinstance(field, str):
+        return row.get(field)
+    value = row
+    for part in field:
+        if isinstance(part, str) and isinstance(value, dict):
+            value = value.get(part)
+        elif isinstance(part, int) and isinstance(value, list) and 0 <= part < len(value):
+            value = value[part]
+        else:
+            return None
+    return value
+
+
+def project(row, cfg):
+    # A nested key selector must not implicitly copy all of its siblings.
+    fields = [name for name in cfg.keys if isinstance(name, str)] + cfg.columns
+    return {k: row[k] for k in dict.fromkeys(fields) if k in row}
+
 
 def field_error(message, field, row=None):
     # Return the field, never its value. The translation layer preserves the suffix.
-    name = json.dumps(field[:120], ensure_ascii=False)
+    name = json.dumps(
+        (field if isinstance(field, str) else field_label(field))[:120], ensure_ascii=False
+    )
     return ValueError(f"{message} · {name}" + (f" · #{row}" if row else ""))
 
 
@@ -105,6 +155,14 @@ def arrays(obj, path=()):
             yield from arrays(v, (*path, k))
 
 
+def key_part(value, *, arrays=False):
+    if arrays and isinstance(value, list):
+        return str(len(value))
+    if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).strip():
+        return None
+    return str(value)
+
+
 def suggest(samples, columns):
     candidates = []
     for name in columns:
@@ -121,13 +179,64 @@ def suggest(samples, columns):
             continue
         if len(set(map(str, values))) == len(values):
             candidates.append(name)
+    return preferred(candidates)
+
+
+def preferred(candidates):
+    def leaf(field):
+        return (field if isinstance(field, str) else str(field[-1])).lower()
+
     for label in ("id", "serialnumber", "uuid", "bom-ref", "_id", "ref", "key"):
         for field in candidates:
-            if field.lower() == label:
+            if leaf(field) == label:
                 return field
     return next(
-        (k for k in candidates if k.lower() not in {"bomformat", "specversion", "version", "type"}), None
+        (k for k in candidates if leaf(k) not in {"bomformat", "specversion", "version", "type"}), None
     )
+
+
+def field_tree(samples):
+    """Bound the preview independently of the input size and compacted table rows."""
+    fields = {}
+    queue = deque(((), sample, i) for i, sample in enumerate(samples))
+    remaining = TREE_BYTES
+    limited = False
+    while queue:
+        parent, value, i = queue.popleft()
+        if len(parent) >= MAX_PATH_DEPTH:
+            limited |= bool(value)
+            continue
+        if isinstance(value, list):
+            limited |= len(value) > ARRAY_SAMPLE
+            entries = enumerate(value[:ARRAY_SAMPLE])
+        else:
+            entries = value.items()
+        for name, child in entries:
+            path = (*parent, name)
+            if path not in fields:
+                node = {"path": list(path), "types": []}
+                if i == 0:
+                    part = key_part(child, arrays=True)
+                    if part is not None:
+                        node["example"] = part if len(part) <= 160 else part[:160] + "…"
+                remaining -= len(json.dumps(node, ensure_ascii=False).encode()) + 48
+                if remaining < 0 or len(fields) >= TREE_LIMIT:
+                    return list(fields.values()), True
+                fields[path] = node
+            node = fields[path]
+            if isinstance(child, dict):
+                kind = "object"
+            elif isinstance(child, list):
+                kind = "array"
+            else:
+                kind = {str: "string", int: "integer", bool: "boolean", type(None): "null"}.get(
+                    type(child), "number"
+                )
+            if kind not in node["types"]:
+                node["types"].append(kind)
+            if isinstance(child, (dict, list)) and child:
+                queue.append((path, child, i))
+    return list(fields.values()), limited
 
 
 def extra_preview(path, mode, cfg, samples, columns):
@@ -142,7 +251,11 @@ def extra_preview(path, mode, cfg, samples, columns):
             choices = list(arrays(samples[0]))
     nested = [k for k in columns if any(isinstance(r.get(k), (list, dict)) for r in samples)]
     suggested = suggest(samples, columns)
+    tree, tree_limited = field_tree(samples)
     return {
+        "field_tree": tree,
+        "tree_limited": tree_limited,
+        "array_sample": ARRAY_SAMPLE,
         "root": root,
         "arrays": choices,
         # Keep first-row key previews accurate even when compact_sample abbreviates the array.
@@ -170,11 +283,18 @@ def compact_sample(row):
 
 
 def literal_writer(mode, cfg, source=None):
+    # Row metadata is derived from the record position, never injected into
+    # RIOTX's field expression language or mixed into the original input.
+    if mode in ("csv", "json", "jsonl") and (cfg.row_in_key or cfg.row_in_value):
+        return True
     return mode in ("json", "jsonl") and (
         cfg.json_whole
         or cfg.json_document
         or bool(cfg.json_path)
+        or any(isinstance(k, tuple) for k in cfg.keys)
         or bool(source and source.get("array_key"))
+        or cfg.json_duplicates != "error"
+        or cfg.json_missing != "error"
         or any(not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,127}", k) for k in cfg.keys + cfg.columns)
     )
 
@@ -185,38 +305,75 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
 
-def stage(path, mode, cfg, target):
+def payload_for_row(cfg, row, number):
+    if cfg.json_document and not cfg.row_in_value:
+        # Write the immutable document's original bytes, including whitespace.
+        return None
+    if cfg.command == "hset":
+        fields = {k: encode(row[k]) for k in cfg.columns}
+        if cfg.row_in_value:
+            fields[cfg.row_field] = str(number)
+        return fields
+    if cfg.value and not cfg.row_in_value:
+        return encode(row[cfg.value])
+    if cfg.json_whole or cfg.json_document:
+        fields = dict(row)
+    elif cfg.value:
+        fields = {cfg.value: row[cfg.value]}
+    else:
+        fields = project(row, cfg)
+    if cfg.row_in_value:
+        fields[cfg.row_field] = number
+    return encode(fields)
+
+
+def stage(path, mode, cfg, target, stats=None):
     """Check all keys before the first write. Store only data in a private run directory."""
     from .import_sources import rows, check_row
 
     count = 0
+    replaced = 0
+    last_wins = cfg.json_duplicates == "overwrite"
     with closing(sqlite3.connect("")) as idx, target.open("x", encoding="utf-8") as out:
         idx.execute("CREATE TABLE seen(k TEXT PRIMARY KEY)")
+        if last_wins:
+            idx.execute("CREATE TABLE winners(k TEXT PRIMARY KEY, position INTEGER, line TEXT)")
         for count, row in enumerate(rows(path, mode, cfg), 1):
             if not isinstance(row, dict):
                 raise ValueError(f"Expected JSON objects. · #{count}")
-            key = check_row(idx, cfg, row, count, json_mode=True)
-            if cfg.json_document:
-                # The document is already immutable. Read its original bytes at write time.
-                payload = None
-            elif cfg.command == "hset":
-                payload = {k: encode(row[k]) for k in cfg.columns}
-            elif cfg.value:
-                payload = encode(row[cfg.value])
+            key = check_row(idx, cfg, row, count, json_mode=mode in ("json", "jsonl"))
+            if cfg.json_missing != "error" and any(
+                key_part(lookup(row, k), arrays=True) is None for k in cfg.keys
+            ):
+                replaced += 1
+            if key is None:
+                continue
+            payload = payload_for_row(cfg, row, count)
+            line = json.dumps([key, payload], ensure_ascii=False) + "\n"
+            if last_wins:
+                idx.execute("INSERT OR REPLACE INTO winners VALUES (?,?,?)", (key, count, line))
             else:
-                payload = encode(
-                    row if cfg.json_whole else {k: row[k] for k in dict.fromkeys(cfg.keys + cfg.columns)}
-                )
-            out.write(json.dumps([key, payload], ensure_ascii=False) + "\n")
+                out.write(line)
+        if last_wins:
+            for (line,) in idx.execute("SELECT line FROM winners ORDER BY position"):
+                out.write(line)
+        unique = idx.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
     if not count:
         raise ValueError("Empty input.")
-    return count
+    if stats is not None:
+        stats["input_records"] = count
+        if count != unique:
+            stats["overwritten" if last_wins else "skipped"] = count - unique
+        if replaced:
+            stats["substituted"] = replaced
+    return unique
 
 
 async def write(path, mode, cfg, profile, directory, status):
     staged = directory / "literal.jsonl"
-    count = await asyncio.to_thread(stage, path, mode, cfg, staged)
-    status(phase="write", records=count, processed=0)
+    stats = {}
+    count = await asyncio.to_thread(stage, path, mode, cfg, staged, stats)
+    status(phase="write", records=count, processed=0, **stats)
     dest = client(profile)
     try:
         start = last = time.monotonic()
@@ -226,7 +383,7 @@ async def write(path, mode, cfg, profile, directory, status):
                 pending_bytes = 0
                 for i, line in enumerate(f, 1):
                     key, value = json.loads(line)
-                    if cfg.json_document:
+                    if cfg.json_document and not cfg.row_in_value:
                         value = await asyncio.to_thread(path.read_bytes)
                         if cfg.command == "json.set":
                             value = value.removeprefix(b"\xef\xbb\xbf")

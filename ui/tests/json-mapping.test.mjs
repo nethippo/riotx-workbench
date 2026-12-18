@@ -54,3 +54,15 @@ test('array key previews use the item count while the sample and literal strings
   assert.equal(sampleKey({...cfg,keys:['id','components']},
     {rows:[{id:'[42]',components:[]}]}),'sbom:[42]:0');
 });
+
+test('missing-key replacements only affect key previews and scope changes reset policies',()=>{
+  const cfg={keys:['name','version'],prefix:'part:',json_missing:'fallback',json_fallback:'bom-ref'};
+  const data={rows:[{name:'lib','bom-ref':0}]};
+  assert.equal(sampleKey(cfg,data),'part:lib:0');
+  assert.equal(sampleKey({...cfg,json_missing:'default',json_default:'none'},data),'part:lib:none');
+  assert.equal(sampleKey({...cfg,json_missing:'error'},data),'part:lib:{version}');
+  assert.equal(data.rows[0].version,undefined);
+  const next=suggestedMapping(root,root,'document');
+  assert.equal(next.json_duplicates,'error');
+  assert.equal(next.json_missing,'error');
+});

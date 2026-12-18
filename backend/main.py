@@ -9,6 +9,7 @@ import re
 import secrets
 import signal
 import sqlite3
+import tempfile
 import time
 import uuid
 from collections import defaultdict, deque
@@ -25,6 +26,7 @@ from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
+from starlette.background import BackgroundTask
 from .localization import language, translate, CATALOG
 from prometheus_client.parser import text_string_to_metric_families
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -34,7 +36,7 @@ from .inheritance import comparison_parent, effective_job
 from .deletion import deletion_targets, active_deletion_runs
 from .source_files import metadata, fingerprint, parser_key, inspect_file
 from .audit import Audit, SCHEMA as AUDIT_SCHEMA
-from . import runtime_adapters as adapters
+from . import runtime_adapters as adapters, json_keys
 from . import comparison_results, target_keys, import_sources as sources, import_runner as imports, json_import
 from .ingest import replicate as managed_replicate, client as binary_client
 from .mongo_source import import_mongo, mongo_client, validate_filter, manifest_signature
@@ -420,6 +422,8 @@ async def inspect_job_file(job, force=False):
         options={'type':'guided','configuration':job['import_config'],'mode':mode} if mode else job.get("options", {})
         if mode in ('json','jsonl'):
             options['array_keys']='length'
+        if mode in ('csv','json','jsonl'):
+            options['full_key_check']=True
         if mode and w.get('file_id') and w['file_id']!=f['id']:
             w={'id':job['id']}
         token = fingerprint(f["id"], info)
@@ -441,7 +445,8 @@ async def inspect_job_file(job, force=False):
             if mode:
                 snapshot=DATA/'files'/result['snapshot_file']
                 try:
-                    stats=await imports.preview(mode,sources.Config(**job['import_config']),snapshot,inspect=True)
+                    stats=await imports.preview(mode,sources.Config(**job['import_config']),snapshot,
+                                                inspect=True,validate=mode in ('csv','json','jsonl'))
                     result.update(records=stats.get('records'),count_note=None)
                     if 'array_key' in stats:
                         result['array_key']=stats['array_key']
@@ -1226,6 +1231,58 @@ async def register_input(body:dict):
     return put('file',f|{'size':info['size']})
 
 
+json_scans = asyncio.Semaphore(2)
+
+
+async def check_json_source(job, version='', *, report=False, export=None, reveal=False):
+    """Validate the exact input version without touching the destination."""
+    mode=job.get('source_mode')
+    if mode not in ('csv','json','jsonl') or not job.get('import_config'):
+        if report:
+            raise HTTPException(422, 'Select CSV, JSON or JSON Lines input.')
+        return
+    f=get('file',job['file_id'])
+    cfg=sources.Config(**job['import_config'])
+    path=input_path(f)
+    masked=not (reveal and job.get('target_id') and not secret_profile(job['target_id']).get('mask_keys',True))
+    try:
+        async with json_scans:
+            before=metadata(path,file_limit(f))
+            token=fingerprint(f['id'],before)
+            if version and version!=token:
+                raise HTTPException(409,'Input changed. Preview again.')
+            if report:
+                result=await asyncio.to_thread(json_keys.scan,path,mode,cfg,masked=masked,export=export)
+            else:
+                await imports.preview(mode,cfg,path,validate=True)
+            if metadata(path,file_limit(f))!=before:
+                raise HTTPException(409,'Input changed. Preview again.')
+            if report:
+                return result | {'version':token}
+    except imports.FORMAT_ERRORS as exc:
+        raise HTTPException(422,imports.INVALID) from exc
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from exc
+
+
+@app.post('/api/imports/file-keys')
+@app.post('/api/imports/json-keys')
+async def json_key_report(body:Job, version:str='', download:bool=False, reveal:bool=False):
+    headers={'Cache-Control':'no-store'}
+    export=tempfile.TemporaryFile() if download else None
+    try:
+        result=await check_json_source(body.model_dump(),version,report=True,export=export,reveal=reveal)
+        if export is None:
+            return JSONResponse(result,headers=headers)
+        headers['Content-Disposition']='attachment; filename="file-key-issues.csv"'
+        return StreamingResponse(iter(lambda:export.read(65536),b''),media_type='text/csv',
+                                 headers=headers,background=BackgroundTask(export.close))
+    except BaseException:
+        if export is not None:
+            export.close()
+        raise
+
+
 @app.post('/api/imports/preview')
 async def preview_import(body:Job,validate:bool=False):
     mode=body.source_mode
@@ -1254,13 +1311,17 @@ async def preview_import(body:Job,validate:bool=False):
         # Samples are transient, never included in a saved job or logs.
         rows=result.pop('rows',[])
         result['rows']=[]
-        for sample in rows[:20]:
+        if mode in ('csv','json','jsonl'):
+            result['row_numbers']=[]
+        for number,sample in enumerate(rows[:20],1):
             if len(json.dumps(sample,ensure_ascii=False))>8192:
                 result['truncated']=True
                 if mode not in ('json','jsonl'): continue
                 sample=json_import.compact_sample(sample)
                 if len(json.dumps(sample,ensure_ascii=False))>8192: continue
             result['rows'].append(sample)
+            if 'row_numbers' in result:
+                result['row_numbers'].append(number)
         return JSONResponse(result,headers={'Cache-Control':'no-store'})
     except imports.FORMAT_ERRORS as exc: raise HTTPException(422,imports.INVALID) from exc
     except ValueError as exc: raise HTTPException(422,str(exc))
@@ -1274,7 +1335,9 @@ async def execute_import(run):
     start=time.monotonic()
     summary={'phase':'validate','records':job.get('file_source',{}).get('records')}
     literal=json_import.literal_writer(mode,sources.Config(**job['import_config']),job.get('file_source'))
-    engine='workbench-json' if literal else {'rdb':'workbench-managed','stream_file':'stream-replay'}.get(mode,'riotx')
+    engine={'rdb':'workbench-managed','stream_file':'stream-replay'}.get(mode,'riotx')
+    if literal:
+        engine='workbench-csv' if mode=='csv' else 'workbench-json'
     put('run',run|{'status':'RUNNING','engine':engine,
                    'import_status':summary})
     def log(msg): add_log(ident,msg)
@@ -1291,7 +1354,7 @@ async def execute_import(run):
                           secret_profile(job['target_id']),DATA/'files',audit,status,log)
     except BaseException as exc:
         if audit: audit.recover_pending()
-        status(phase='interrupted',partial=True)
+        status(phase='interrupted',partial=summary['phase'] not in ('validate','read'))
         if isinstance(exc,asyncio.CancelledError): raise
         detail=str(exc) if isinstance(exc,ValueError) and not isinstance(exc,imports.FORMAT_ERRORS) else imports.INVALID
         add_log(ident,detail,'ERROR')
@@ -1480,7 +1543,7 @@ async def restore_entries(ident: str):
 
 
 @app.post("/api/jobs")
-async def create_job(body: Job):
+async def create_job(body: Job, version: str = ''):
     j = body.model_dump() | {"id":uid()}
     parent = comparison_parent(j, objects("job"))
     if parent:
@@ -1489,11 +1552,12 @@ async def create_job(body: Job):
     if resolved.get("inheritance_error"):
         raise HTTPException(422, resolved["inheritance_error"])
     build_command(resolved, "validate")
+    await check_json_source(j, version)
     return put("job", j | {"revision": 1, "created_at": now()})
 
 
 @app.put("/api/jobs/{ident}")
-async def edit_job(ident: str, body: Job):
+async def edit_job(ident: str, body: Job, version: str = ''):
     old = get("job", ident)
     bind_comparisons()
     j = body.model_dump() | {'id':ident}
@@ -1505,6 +1569,9 @@ async def edit_job(ident: str, body: Job):
     if resolved.get("inheritance_error"):
         raise HTTPException(422, resolved["inheritance_error"])
     build_command(resolved, "validate")
+    await check_json_source(j, version)
+    if get('job',ident).get('revision') != old.get('revision'):
+        raise HTTPException(409,'작업 또는 입력 파일이 변경됐습니다. 다시 실행하세요')
     return put("job", j | {"id": ident, "revision": old["revision"] + 1, "created_at": old["created_at"]})
 
 
@@ -1512,6 +1579,7 @@ async def edit_job(ident: str, body: Job):
 async def validate_job(ident: str):
     j = resolve_job(get("job", ident))
     await preflight(j)
+    await check_json_source(j)
     args, _ = build_command(j, "preview")
     return {"valid": True, "command": redact(" ".join(args)), "note": "도움말·설정 검증입니다. SQL·SpEL 및 실제 전송 결과는 실행 시 검증됩니다"}
 

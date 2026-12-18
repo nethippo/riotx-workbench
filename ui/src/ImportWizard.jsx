@@ -1,7 +1,11 @@
+import {ImportFilePicker} from './ImportFilePicker.jsx';
 import React,{useState,useRef,useLayoutEffect} from 'react';
 import {t,message} from './i18n.js';
 import {redisProfile} from './Runtime2.jsx';
-import {jsonDefaults,isJSON,jsonScope,suggestedMapping,scopeLabel,sampleKey} from './jsonMapping.js';
+import {jsonDefaults,keyDefaults,isJSON,jsonScope,suggestedMapping,scopeLabel,sampleKey,
+  supportsRows,rowDefaults,rowSettings,availableRowField,keyTemplate,sameField,isArrayField} from './jsonMapping.js';
+import {JsonKeyReview,useJsonKeyCheck} from './JsonKeyReview.jsx';
+import {JsonFieldTree} from './JsonFieldTree.jsx';
 import './import.css';
 
 export const groups={
@@ -62,35 +66,47 @@ function Samples({data}){
   return <section className="import-sample">
     <small>{t('Preview up to 20 rows')} {data.records!=null&&' · '+data.records.toLocaleString()} {data.truncated&&t(data.root?'Large values summarized':'Large sample omitted')}</small>
     {data.databases&&<p>{Object.entries(data.databases).map(([id,n])=>'DB '+id+' · '+n).join(' / ')}</p>}
-    {cols.length>0&&<div tabIndex={0}><table><thead><tr>{cols.map(k=><th key={k}>{k}</th>)}</tr></thead>
-      <tbody>{data.rows.map((r,i)=><tr key={i}>{cols.map(k=><td key={k}>{typeof r[k]==='string'?r[k]:JSON.stringify(r[k])}</td>)}</tr>)}</tbody></table></div>}
+    {cols.length>0&&<div tabIndex={0}><table><thead><tr>{data.row_numbers&&<th>{t('Row number')}</th>}{cols.map(k=><th key={k}>{k}</th>)}</tr></thead>
+      <tbody>{data.rows.map((r,i)=><tr key={i}>{data.row_numbers&&<td>{data.row_numbers[i]}</td>}{cols.map(k=><td key={k}>{typeof r[k]==='string'?r[k]:JSON.stringify(r[k])}</td>)}</tr>)}</tbody></table></div>}
   </section>
 }
 
 export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearError}){
   const [job,J]=useState(()=>({name:j.name,workspace:j.workspace,kind:j.kind,source_mode:j.source_mode,
     options_version:'2.0.0',source_id:j.source_id||'',file_id:j.file_id||'',target_id:j.target_id||'',
-    import_config:{...defaults,...j.import_config},watch_file:!!j.watch_file}));
+    import_config:{...defaults,...rowSettings(j.source_mode,initial),...j.import_config},watch_file:!!j.watch_file}));
   const [page,step]=useState(0),[data,sample]=useState(null),[tables,catalog]=useState([]),[newDb,addDb]=useState(false);
-  const [files,library]=useState([]),[names,rename]=useState((job.import_config.names||[]).join(', '));
+  const [names,rename]=useState((job.import_config.names||[]).join(', '));
   const [jsonRoot,setRoot]=useState(null);
   const wizard=useRef(null);
   useLayoutEffect(()=>{const body=wizard.current?.closest('.modal-body');if(body)body.scrollTop=0},[page]);
   const mode=job.source_mode,c=job.import_config,record=recordModes.includes(mode),file=hasInput(job);
-  const jsonInput=isJSON(mode);
+  const jsonInput=isJSON(mode),fileRecord=supportsRows(mode);
   const whole=jsonInput&&(c.json_document||c.json_whole);
-  const [fixedKey,setFixedKey]=useState(()=>c.json_document&&!c.keys.length);
-  const fixed=c.json_document&&fixedKey;
+  const arrayDocument=c.json_document&&jsonRoot?.root==='array';
+  const [fixedKey,setFixedKey]=useState(()=>c.json_document&&!c.keys.length&&!c.row_in_key);
+  const fixed=c.json_document&&fixedKey&&!c.row_in_key;
+  const review=useJsonKeyCheck(api,job,data?.version,page===1&&fileRecord,
+    s.profiles.some(p=>p.id===job.target_id&&p.mask_keys===false));
   const invalidNested=jsonInput&&c.command==='hset'&&c.columns.find(k=>data?.nested?.includes(k));
   const patch=changes=>{clearError();J(old=>({...old,...changes}))};
   const config=changes=>{clearError();J(old=>{
     const next={...old,import_config:{...old.import_config,...changes}};
+    if(fileRecord&&['keys','row_in_key','row_in_value','row_field','prefix','columns','value'].some(k=>k in changes)){
+      next.import_config.allow_update=false;
+    }
+    if(changes.keys&&jsonInput){
+      next.import_config.allow_update=false;
+      if(!changes.keys.length||changes.keys.some(k=>sameField(k,next.import_config.json_fallback))){
+        Object.assign(next.import_config,{json_missing:'error',json_default:'',json_fallback:''});
+      }
+    }
     if(!autoAllowed(next))next.watch_file=false;return next;
   })};
   const reset=(kind,source_mode)=>{setRoot(null);sample(null);catalog([]);addDb(false);rename('');
-    patch({kind,source_mode,source_id:'',file_id:'',watch_file:false,import_config:{...defaults,datatype:source_mode==='redis'?'string':''}})};
+    patch({kind,source_mode,source_id:'',file_id:'',watch_file:false,import_config:{...defaults,...rowSettings(source_mode),datatype:source_mode==='redis'?'string':''}})};
   const choose=(key,id)=>{setRoot(null);catalog([]);sample(null);addDb(false);patch({[key]:id,
-    import_config:{...c,...jsonDefaults,namespace:'',table:'',columns:[],keys:[],value:'',allow_update:false}})};
+    import_config:{...c,...jsonDefaults,row_in_value:false,row_field:'row',namespace:'',table:'',columns:[],keys:[],value:'',allow_update:false}})};
   const text=(k,label,placeholder='')=><label>{t(label)}<input value={c[k]} placeholder={placeholder} onChange={e=>config({[k]:e.target.value})}/></label>;
   const number=(k,label,min=0)=><label>{t(label)}<input type="number" min={min} value={c[k]??''} onChange={e=>config({[k]:e.target.value===''?null:Number(e.target.value)})}/></label>;
   const toggle=(k,label)=><label className="checkbox"><input type="checkbox" checked={!!c[k]} onChange={e=>config({[k]:e.target.checked})}/>{t(label)}</label>;
@@ -102,46 +118,52 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
       await api('/imports/preview',{...job,import_config:{...c,table:'',namespace:''}},'POST');
     catalog(v.tables);
   });
-  const jsonPreview=path=>api('/imports/preview',{...job,import_config:{...c,...jsonDefaults,
+  const filePreview=path=>api('/imports/preview',{...job,import_config:{...c,...jsonDefaults,...rowDefaults,
     json_path:path,keys:[],columns:[],value:'',allow_update:false}},'POST');
   const recommend=(root,preview,scope)=>{
-    const mapping=suggestedMapping(root,preview,scope,fixed?'record:':c.prefix);
-    setFixedKey(mapping.json_document&&!mapping.keys.length);
+    const mapping=suggestedMapping(root,preview,scope,fixed?'record:':c.prefix,c.row_in_key);
+    // SET remains valid when the tree switches from a document to its array items.
+    if(c.command==='set')mapping.command='set';
+    if(mapping.json_document&&root.root==='array')mapping.row_in_value=false;
+    const useFixed=mapping.json_document&&!mapping.keys.length&&!c.row_in_key;
+    if(useFixed&&root.root!=='array'&&preview.columns.length)mapping.prefix=c.prefix||'record:';
+    setFixedKey(useFixed&&(root.root==='array'||!preview.columns.length));
     config(mapping);
   };
   const chooseScope=scope=>act(async()=>{
-    const v=scope==='records'||scope==='document'?jsonRoot:await jsonPreview(JSON.parse(scope));
+    const v=scope==='records'||scope==='document'?jsonRoot:await filePreview(JSON.parse(scope));
     if(v.version!==jsonRoot.version){step(0);throw Error(t('Input changed. Preview again.'))}
     recommend(jsonRoot,v,scope);
     sample(v);
   });
   const inspect=()=>act(async()=>{
     if(jsonInput){
-      const root=await jsonPreview([]);
-      const v=c.json_path.length?await jsonPreview(c.json_path):root;
+      const root=await filePreview([]);
+      const v=c.json_path.length?await filePreview(c.json_path):root;
       if(root.version!==v.version)throw Error(t('Input changed. Preview again.'));
       setRoot(root);
-      if(!c.keys.length&&!c.columns.length&&!c.json_document&&!c.json_whole){
+      if(!c.keys.length&&!c.columns.length&&!c.json_document&&!c.json_whole&&!c.row_in_value){
         const scope=c.json_path.length?jsonScope(c):root.root==='object'&&(root.nested?.length||!root.columns.length)?'document':'records';
         recommend(root,v,scope);
       }
       sample(v);step(1);return;
     }
-    const v=await api('/imports/preview',job,'POST');
+    const v=mode==='csv'?await filePreview([]):await api('/imports/preview',job,'POST');
     if(v.tables){catalog(v.tables);return}
     if(mode==='rdb'&&v.databases&&!(c.database in v.databases)){sample(v);throw Error(t('Selected logical database is empty or missing.')+' '+Object.keys(v.databases).join(', '))}
     if(record){
       const cols=v.columns||[];
-      const keys=c.keys.length?c.keys:v.keys?.length?v.keys:cols.includes('id')?['id']:cols.slice(0,1);
+      const keys=c.keys.length||c.row_in_key?c.keys:v.keys?.length?v.keys:cols.includes('id')?['id']:cols.slice(0,1);
       const other=cols.filter(k=>!keys.includes(k));
-      config({keys,columns:c.columns.length?c.columns:other.length?other:cols});
+      if(mode!=='csv'||!c.columns.length&&!c.row_in_value)config({keys,columns:c.columns.length?c.columns:other.length?other:cols});
     }
     sample(v);step(1)
   });
   const submit=()=>act(async()=>{
     const checked=await api('/imports/preview?validate=true',job,'POST');
     if(data?.version&&checked.version!==data.version){step(0);throw Error(t('Input changed. Preview again.'))}
-    save(await api(initial?'/jobs/'+initial.id:'/jobs',job,initial?'PUT':'POST'))
+    const path=initial?'/jobs/'+initial.id:'/jobs';
+    save(await api(path+(fileRecord?'?version='+encodeURIComponent(checked.version):''),job,initial?'PUT':'POST'))
   });
   const fields=(key,title)=><fieldset><legend>{t(title)}</legend>
     {data?.columns?.map(k=><label key={k} className="checkbox"><input type="checkbox" checked={c[key].includes(k)}
@@ -149,7 +171,14 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
   const key=sampleKey(c,data);
   const jsonSelection=c.json_document?t('Entire document · one key'):c.json_path.length?
     scopeLabel(c.json_path)+' · '+(jsonRoot?.arrays?.find(a=>JSON.stringify(a.path)===jsonScope(c))?.count??'') : t(jsonRoot?.root==='object'?'Selected fields':'Top-level records');
-  const mappingReady=(!fixed?c.keys.length>0:!!c.prefix)&&(whole||c.columns.length>0)&&!invalidNested;
+  const mappingReady=(fixed?!!c.prefix:c.row_in_key||c.keys.length>0)&&(whole||c.columns.length>0||c.row_in_value)&&!invalidNested&&
+    (!fileRecord||review.data?.valid);
+  const rowKey=(on,resetFields=false)=>{
+    const asFixed=!on&&c.json_document&&!c.keys.length&&(arrayDocument||!data.columns.length);
+    setFixedKey(asFixed);
+    config({row_in_key:on,...(on&&fixed?{prefix:'record:'}:{}),...(asFixed?{prefix:''}:{}),
+      ...(resetFields?{...keyDefaults,keys:[]}:{}),...(on?{json_duplicates:'error'}:{})});
+  };
   const writeOptions=whole?[['json.set','JSON.SET'],['set','SET']]:[['hset','HSET'],['set','SET'],['json.set','JSON.SET']];
   const wholeToggle=e=>{
     const on=e.target.checked;
@@ -170,15 +199,8 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
         <label>{t('Input source')}<select value={mode} onChange={e=>reset(job.kind,e.target.value)}>
           {groups[job.kind].map(m=><option key={m} value={m}>{t(modes[m])}</option>)}</select></label>
       </div>
-      {file?<><div className="form-grid">
-        <label>{t('입력 파일')}<select value={job.file_id} onChange={e=>choose('file_id',e.target.value)}>
-          <option value="">{t('업로드 파일 선택')}</option>{s.files.map(f=><option key={f.id} value={f.id}>{f.name} · {f.id.slice(0,5)}</option>)}</select></label>
-        <label>{t('파일 업로드')} · 100 MiB<input type="file" onChange={e=>{const f=e.target.files?.[0];if(!f)return;act(async()=>{
-          const fd=new FormData();fd.append('file',f);choose('file_id',(await api('/files',fd,'POST')).id)})}}/></label>
-      </div><details onToggle={e=>{if(e.currentTarget.open)act(async()=>library(await api('/imports/library')))}}><summary>{t('Server input volume')}</summary>
-        {!files.length?<small>{t('No registered files')}</small>:files.map(name=><button type="button" className="quiet" key={name}
-        onClick={()=>act(async()=>choose('file_id',(await api('/imports/library',{name},'POST')).id))}>{name}</button>)}</details>
-      </>:<><div className="form-grid"><label>{t('소스 연결')}<select value={job.source_id} onChange={e=>choose('source_id',e.target.value)}>
+      {file?<ImportFilePicker key={mode} fileId={job.file_id} files={s.files} choose={id=>choose('file_id',id)} api={api} act={act} showLibrary/>
+        :<><div className="form-grid"><label>{t('소스 연결')}<select value={job.source_id} onChange={e=>choose('source_id',e.target.value)}>
         <option value="">{t('선택 안 함')}</option>{sourceChoices.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         {mode==='jdbc'&&<button className="quiet" onClick={()=>addDb(!newDb)}>{newDb?t('취소'):t('연결 추가')}</button>}</div>
         {newDb&&<NewDatabase {...{api,act,busy}} done={p=>choose('source_id',p.id)}/>}</>}
@@ -216,26 +238,52 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
         </label>
         <small>{c.json_document?t('All fields and nested values are retained.') : c.json_path.length?t('Each array item becomes one Redis key.'):t('Map the fields below.')}</small>
       </div>}
-      {!(c.json_document&&jsonRoot?.root==='array')&&<Samples data={data}/>}
+      {!arrayDocument&&(jsonInput&&data.nested?.length?
+        <details><summary>{t('Preview up to 20 rows')}</summary><Samples data={data}/></details>:<Samples data={data}/>)}
       {record&&<>
         {jsonInput&&!c.json_document&&<label className="checkbox"><input type="checkbox" checked={c.json_whole} onChange={wholeToggle}/>{t('Keep every field in each record')}</label>}
         {c.json_document&&jsonRoot?.root!=='array'&&data.columns.length>0&&<label className="checkbox">
           <input type="checkbox" checked={fixed} onChange={e=>{
             const on=e.target.checked;
             setFixedKey(on);
-            config({keys:on||!data.suggested_key?[]:[data.suggested_key],prefix:on?'':'record:',allow_update:false});
+            config({...keyDefaults,row_in_key:false,keys:on||!data.suggested_key?[]:[data.suggested_key],prefix:on?'':'record:',allow_update:false});
           }}/>
           {t('Use a fixed Redis key')}</label>}
-        {!fixed&&<div className="import-fields">{fields('keys','Key fields')}{!whole&&fields('columns','Value fields')}</div>}
-        {jsonInput&&!fixed&&data.suggested_key&&<small>{t('Suggested key field')} · {data.suggested_key}</small>}
-        {jsonInput&&c.keys.some(k=>Object.hasOwn(data.array_lengths||{},k))&&
-          <small>{t('Array key fields use the number of items. Equal counts can produce duplicate keys.')}</small>}
-        <div className="form-grid">{text('prefix',fixed?'Redis key':'Key prefix')}{select('command','Redis 쓰기 명령',writeOptions)}
-          {c.command==='set'&&!whole&&select('value','String value',[['','Whole record'],...c.columns.map(k=>[k,k])])}</div>
+        <div className="form-grid">
+          {text('prefix',fixed?'Redis key':'Key prefix')}
+          {select('command','Redis 쓰기 명령',writeOptions)}
+        </div>
         {invalidNested&&<p role="alert" className="warning-note">{t('Nested values require SET or JSON.SET.')} · {invalidNested}</p>}
         {jsonInput&&data.nested?.length>0&&<small>{t('JSON.SET is recommended for nested data. SET stores JSON as text.')}</small>}
+        {fileRecord&&<section className="import-block row-template" aria-label={t('Redis key template')}>
+          <div className="key-review-heading">
+            <strong>{t('Redis key template')}</strong>
+            <button type="button" className="quiet" disabled={c.row_in_key&&!c.keys.length} onClick={()=>rowKey(true,true)}>{t('Use row number only')}</button>
+          </div>
+          <code>{keyTemplate(c)}{(c.row_in_key||c.keys.length>0)&&' → '+key}</code>
+          {jsonInput&&!fixed&&!arrayDocument&&data.field_tree?.length>0&&
+            <JsonFieldTree key={jsonScope(c)} data={data} keys={c.keys} change={keys=>config({keys})}
+              scopes={mode==='json'&&!c.json_path.length?jsonRoot.arrays:[]} chooseScope={chooseScope}/>}
+          <div className="form-grid">
+            <label className="checkbox"><input type="checkbox" checked={c.row_in_key} onChange={e=>rowKey(e.target.checked)}/>{t('Append row number to key')}</label>
+            <label className="checkbox"><input type="checkbox" checked={c.row_in_value} disabled={arrayDocument}
+              onChange={e=>config({row_in_value:e.target.checked,...(e.target.checked?{row_field:availableRowField(data.columns,c.row_field||'row')}:{})})}/>{t('Include row number in value')}</label>
+          </div>
+          {c.row_in_value&&<label>{t('Row number field name')}<input maxLength={128} value={c.row_field} onChange={e=>config({row_field:e.target.value})}/></label>}
+          {review.data?.issues.some(x=>x.reason==='row_collision')&&<small role="alert" className="warning-note">{t('The row number field already exists. Choose another name.')}</small>}
+          {arrayDocument&&<small>{t('Select top-level records to add a row field to an array.')}</small>}
+          {c.row_in_value&&c.command==='set'&&c.value&&<small>{t('SET stores the selected field and row number as a JSON object.')}</small>}
+          {(c.row_in_key||c.row_in_value)&&<small>{t('Numbering starts at 1 for each import. Changing record order changes row numbers.')}</small>}
+        </section>}
+        {!fixed&&!arrayDocument&&(!jsonInput||!data.field_tree?.length||!whole)&&<div className="import-fields">
+          {(!jsonInput||!data.field_tree?.length)&&fields('keys','Key fields')}{!whole&&fields('columns','Value fields')}</div>}
+        {jsonInput&&c.keys.some(k=>isArrayField(data,k))&&
+          <small>{t('Array key fields use the number of items. Equal counts can produce duplicate keys.')}</small>}
+        {c.command==='set'&&!whole&&select('value','String value',[['','Whole record'],...c.columns.map(k=>[k,k])])}
         <code>{c.command.toUpperCase()} {key}</code>
-        {c.command!=='hset'&&!c.value&&!whole&&<small>{t('Whole record includes the key fields.')}</small>}</>}
+        {fileRecord&&<JsonKeyReview review={review} cfg={c} config={config} data={data} act={act} mode={mode} fixed={fixed}/>}
+        {c.command!=='hset'&&!c.value&&!whole&&<small>{t(c.keys.some(Array.isArray)?
+          'Select the parent in Value fields to include its nested data.':'Whole record includes the key fields.')}</small>}</>}
       {mode==='redis'&&<>{text('prefix','Key prefix')}<p className="micro">{t('Text keys only. Use Redis replication to preserve expiry and other data types.')}</p></>}
       {mode==='redis_stream'&&<div className="form-grid">{text('prefix','Key prefix')}<label>{t('Key fields')}<input value={c.keys.join(',')} onChange={e=>config({keys:split(e.target.value)})}/></label></div>}
       {mode==='rdb'&&<><p>{t('Original expiry times are preserved. Existing keys are skipped by default.')}</p>{toggle('replace','Replace existing keys')}</>}
@@ -246,6 +294,7 @@ export function ImportWizard({j,initial,s,api,act,busy,save,back,labels,clearErr
         <option value="">{t('선택 안 함')}</option>{s.profiles.filter(redisProfile).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       {jsonInput&&<small>{jsonSelection}</small>}
       <code>{t(modes[mode])} → {record?c.command.toUpperCase()+' '+key:job.kind}</code>
+      {c.row_in_value&&<small>{t('Row number field name')} · {c.row_field} = 1, 2, …</small>}
       {(record||mode==='redis'||mode==='redis_stream')&&toggle('allow_update',c.command==='hset'&&!(mode==='redis'&&c.datatype==='string')?'Allow changes to matching hash fields':'Allow replacement of existing values')}
       {file&&autoAllowed(job)&&<label className="checkbox"><input type="checkbox" checked={job.watch_file} onChange={e=>patch({watch_file:e.target.checked})}/>{t('파일 교체 시 자동 가져오기 (첫 실행 후)')}</label>}
       {mode!=='rdb'&&<details><summary>{t('Transfer settings')}</summary><div className="form-grid">
@@ -267,7 +316,7 @@ export function ImportStatus({run}){
   const state=run?.import_status;
   if(!state)return null;
   return <div className="import-progress"><strong>{t('Import progress')} · {t(state.phase)}</strong>
-    {['records','processed','created','updated','expired','added','skipped','conflict','unknown','last_id','stream_length','rate'].map(k=>
-      state[k]!=null&&<span key={k}>{t(k)} <b>{state[k]}</b></span>)}
+    {['input_records','records','processed','created','updated','expired','added','skipped','overwritten','substituted','conflict','unknown','last_id','stream_length','rate'].map(k=>
+      state[k]!=null&&<span key={k}>{t(k==='input_records'?'Input rows':k)} <b>{state[k]}</b></span>)}
     {state.partial&&<span role="alert">{t('Some writes may have completed. Check the logs before retrying.')}</span>}</div>
 }

@@ -38,6 +38,47 @@ class FileSourceTests(unittest.IsolatedAsyncioTestCase):
         await wb.refresh_file(self.job)
         return await wb.refresh_file(self.job)
 
+    async def test_csv_preview_keeps_source_numbers_if_large_samples_are_omitted(self):
+        self.path.write_text('id,name\n1,' + 'x' * 9000 + '\n\n2,two\n')
+        cfg = wb.sources.Config(row_in_key=True, columns=['name'], allow_update=True)
+        job = wb.Job(kind='file-import', name='CSV', source_mode='csv', file_id='file', import_config=cfg)
+        sample = json.loads((await wb.preview_import(job)).body)
+        self.assertEqual(sample['row_numbers'], [2])
+        self.assertEqual(sample['rows'][0]['name'], 'two')
+        self.assertEqual(sample['examples'], ['record:1', 'record:2'])
+        report = await wb.check_json_source(job.model_dump(), sample['version'], report=True)
+        self.assertEqual(report['unique'], 2)
+
+    async def test_guided_json_checks_snapshot_and_blocks_replacement_before_run(self):
+        cfg = wb.sources.Config(keys=['id'], json_whole=True, command='json.set', allow_update=True)
+        job = self.job | dict(source_mode='json', options={}, import_config=cfg.model_dump())
+        rows = [{'id': i} for i in range(25)]
+        self.path.write_text(json.dumps(rows))
+        report = await wb.check_json_source(job, report=True)
+        self.assertTrue(report['valid'])
+        await wb.check_json_source(job, report['version'])
+        self.path.write_text(json.dumps(rows+[{'id': 3}]))
+        with self.assertRaises(wb.HTTPException) as exc:
+            await wb.check_json_source(job, report['version'])
+        self.assertEqual(exc.exception.status_code, 409)
+        with self.assertRaises(wb.HTTPException) as exc:
+            await wb.check_json_source(job)
+        self.assertEqual(exc.exception.status_code, 422)
+        self.assertIn('26',exc.exception.detail)
+        source=await wb.refresh_file(job,force=True)
+        self.assertIn('Duplicate input key',source['error'])
+        self.assertNotIn('snapshot_file',source)
+        self.assertEqual(wb.objects('run'),[])
+
+    async def test_json_report_needs_explicit_reveal_and_unmasked_profile(self):
+        self.path.write_text('[{"id":"a"},{"id":"a"}]')
+        cfg=wb.sources.Config(keys=['id'],json_whole=True,command='set')
+        job=self.job | dict(source_mode='json',options={},import_config=cfg.model_dump())
+        for mask,reveal in ((True,True),(False,False),(False,True)):
+            with patch.object(wb,'secret_profile',return_value={'mask_keys':mask}):
+                report=await wb.check_json_source(job,report=True,reveal=reveal)
+                self.assertEqual(report['issues'][0]['key']=='record:a',reveal and not mask)
+
     async def test_unchanged_poll_never_opens_content_even_after_restart(self):
         result = await self.stable()
         self.assertEqual(result['records'],2)
